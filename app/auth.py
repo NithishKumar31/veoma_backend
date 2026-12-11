@@ -5,7 +5,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from passlib.context import CryptContext
 from sqlalchemy.orm import Session
-from .config import SECRET_KEY, ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES
+from .config import SECRET_KEY, ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES, SUPER_ADMIN_EMAIL
 from .database import get_db
 from .models import User, AuditLog
 
@@ -47,7 +47,9 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     return user
 
 def require_super_admin(current_user: User = Depends(get_current_user)) -> User:
-    if current_user.role != "SUPER_ADMIN":
+    if current_user.role != "SUPER_ADMIN" or (
+        SUPER_ADMIN_EMAIL and current_user.email.strip().lower() != SUPER_ADMIN_EMAIL
+    ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access forbidden: Super Admin privileges required."

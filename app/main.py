@@ -8,10 +8,13 @@ from fastapi.responses import FileResponse
 from .config import UPLOAD_DIR, COMPANY_NAME, COMPANY_TAGLINE, BASE_DIR
 from .database import engine, Base, SessionLocal
 from .seed import seed_data
+from .services.firestore_sync import register_firestore_sync, backfill_all_to_firestore
 from .routers import (
     auth, users, customers, orders, inventory, printers,
     expenses, salaries, workshops, gst, reports, settings, audit, backup
 )
+
+register_firestore_sync()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -19,6 +22,10 @@ async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         seed_data(db)
+        try:
+            backfill_all_to_firestore(db, Base)
+        except Exception:
+            pass
     yield
     # Shutdown
 

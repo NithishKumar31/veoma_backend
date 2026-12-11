@@ -20,6 +20,13 @@ SECRET_KEY = os.getenv("SECRET_KEY", "veoma-labs-super-secure-production-key-202
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440")) # 24 hours
 
+# Firebase Authentication
+FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "").strip()
+FIREBASE_CREDENTIALS_PATH = os.getenv("FIREBASE_CREDENTIALS_PATH", "").strip()
+FIREBASE_CREDENTIALS_JSON = os.getenv("FIREBASE_CREDENTIALS_JSON", "").strip()
+FIREBASE_AUTO_CREATE_USER = os.getenv("FIREBASE_AUTO_CREATE_USER", "false").lower() in ("1", "true", "yes")
+SUPER_ADMIN_EMAIL = os.getenv("SUPER_ADMIN_EMAIL", "gokul20001116@gmail.com").strip().lower()
+
 # Company Localization & Defaults
 COMPANY_NAME = "Veoma Labs"
 COMPANY_TAGLINE = "3D Printing, Designing, Scanning & Technical Training"
