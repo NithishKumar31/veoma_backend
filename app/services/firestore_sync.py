@@ -34,12 +34,16 @@ def get_firestore_client():
     if not _has_service_account():
         if not _warned_no_creds:
             logger.warning(
-                "Firestore sync skipped: set FIREBASE_CREDENTIALS_PATH or FIREBASE_CREDENTIALS_JSON in .env to enable Firestore."
+                "Firestore sync skipped: set FIREBASE_CREDENTIALS_JSON or a valid FIREBASE_CREDENTIALS_PATH to enable Firestore."
             )
             _warned_no_creds = True
         return None
-    app = _get_firebase_app()
-    return firestore.client(app=app)
+    try:
+        app = _get_firebase_app()
+        return firestore.client(app=app)
+    except Exception:
+        logger.exception("Failed to initialize Firestore client; skipping Firestore sync.")
+        return None
 
 
 def _serialize_value(value: Any) -> Any:

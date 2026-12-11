@@ -18,7 +18,11 @@ _GOOGLE_REQUEST = google_requests.Request()
 
 
 def _has_service_account() -> bool:
-    return bool(FIREBASE_CREDENTIALS_JSON or FIREBASE_CREDENTIALS_PATH)
+    if FIREBASE_CREDENTIALS_JSON:
+        return True
+    if FIREBASE_CREDENTIALS_PATH and Path(FIREBASE_CREDENTIALS_PATH).is_file():
+        return True
+    return False
 
 
 def _get_firebase_app() -> firebase_admin.App:
