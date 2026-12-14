@@ -1,10 +1,13 @@
 import logging
+import os
+import secrets
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
 from firebase_admin import firestore
-from sqlalchemy import event, inspect
+from sqlalchemy import Date, DateTime, Numeric, event, inspect
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .firebase_auth import _get_firebase_app, _has_service_account
@@ -25,6 +28,7 @@ EXCLUDED_FIELDS = {
 }
 
 _PENDING_KEY = "_firestore_pending_ops"
+_RESTORING_KEY = "_firestore_restoring"
 _warned_no_creds = False
 
 
@@ -92,7 +96,7 @@ def _queue_op(session: Session, op: Tuple[str, str, str, Optional[Dict[str, Any]
 
 
 def _after_flush(session: Session, flush_context: Any) -> None:
-    if not _has_service_account():
+    if session.info.get(_RESTORING_KEY) or not _has_service_account():
         return
     for obj in session.new:
         col, doc_id, data = serialize_model(obj)
@@ -165,3 +169,139 @@ def backfill_all_to_firestore(db: Session, base_cls: Any) -> int:
         total += len(ops[i:i + 450])
 
     return total
+
+
+def _deserialize_value(col_type: Any, value: Any) -> Any:
+    """Convert a Firestore document field value back into a SQLAlchemy-compatible Python type."""
+    if value is None:
+        return None
+    if isinstance(col_type, Numeric):
+        return Decimal(str(value))
+    if isinstance(col_type, DateTime):
+        if isinstance(value, datetime):
+            return value.replace(tzinfo=None) if value.tzinfo is not None else value
+        if isinstance(value, str):
+            return datetime.fromisoformat(value).replace(tzinfo=None)
+    if isinstance(col_type, Date):
+        if isinstance(value, datetime):
+            return value.date()
+        if isinstance(value, str):
+            return date.fromisoformat(value)
+    return value
+
+
+_USER_FK_FIELDS = {
+    "created_by",
+    "recorded_by",
+    "performed_by",
+    "user_id",
+    "requested_by",
+    "approved_by",
+}
+
+_CODE_UNIQUE_FIELDS = {
+    "orders": "order_id",
+    "daily_expenses": "expense_code",
+    "customers": "customer_code",
+    "workshops": "workshop_code",
+}
+
+
+def restore_from_firestore(db: Session, base_cls: Any) -> int:
+    """Hydrate missing rows from Firestore into the local database in topological table order."""
+    client = get_firestore_client()
+    if client is None:
+        return 0
+
+    table_to_mapper = {
+        mapper.class_.__tablename__: mapper
+        for mapper in base_cls.registry.mappers
+    }
+
+    restored = 0
+    user_id_remap: Dict[str, str] = {}
+    db.info[_RESTORING_KEY] = True
+    try:
+        from ..auth import get_password_hash
+        from ..models import User
+
+        for table in base_cls.metadata.sorted_tables:
+            mapper = table_to_mapper.get(table.name)
+            if mapper is None:
+                continue
+            model_cls = mapper.class_
+            col_map = {attr.key: attr.columns[0] for attr in mapper.column_attrs if attr.columns}
+
+            docs = list(client.collection(table.name).stream())
+            if not docs:
+                continue
+
+            for doc in docs:
+                raw = doc.to_dict() or {}
+                pk_filter: Dict[str, Any] = {}
+                for pk_col in mapper.primary_key:
+                    if pk_col.name in raw:
+                        pk_filter[pk_col.name] = _deserialize_value(pk_col.type, raw[pk_col.name])
+                if not pk_filter or len(pk_filter) != len(mapper.primary_key):
+                    continue
+
+                if db.query(model_cls).filter_by(**pk_filter).first() is not None:
+                    continue
+
+                kwargs: Dict[str, Any] = {}
+                for key, col in col_map.items():
+                    if key in raw:
+                        val = _deserialize_value(col.type, raw[key])
+                        if key in _USER_FK_FIELDS and isinstance(val, str) and val in user_id_remap:
+                            val = user_id_remap[val]
+                        kwargs[key] = val
+
+                if table.name == "users":
+                    email_val = (kwargs.get("email") or "").strip().lower()
+                    username_val = (kwargs.get("username") or "").strip()
+                    existing_user = None
+                    if email_val:
+                        existing_user = db.query(User).filter(User.email.ilike(email_val)).first()
+                    if existing_user is None and username_val:
+                        existing_user = db.query(User).filter(User.username == username_val).first()
+                    if existing_user is not None:
+                        old_id = kwargs.get("id")
+                        if old_id and old_id != existing_user.id:
+                            user_id_remap[old_id] = existing_user.id
+                        continue
+
+                    if "password_hash" not in kwargs:
+                        if username_val == "admin":
+                            pwd = os.getenv("SUPERADMIN_PASSWORD", "Veoma@Admin2026")
+                        else:
+                            pwd = secrets.token_urlsafe(32)
+                        kwargs["password_hash"] = get_password_hash(pwd)
+
+                try:
+                    with db.begin_nested():
+                        db.add(model_cls(**kwargs))
+                        db.flush()
+                    restored += 1
+                except IntegrityError:
+                    code_field = _CODE_UNIQUE_FIELDS.get(table.name)
+                    if code_field and code_field in kwargs and "id" in kwargs:
+                        kwargs[code_field] = f"{kwargs[code_field]}-{str(kwargs['id'])[:4]}"
+                        try:
+                            with db.begin_nested():
+                                db.add(model_cls(**kwargs))
+                                db.flush()
+                            restored += 1
+                        except IntegrityError:
+                            logger.warning("Skipping conflicting Firestore row %s/%s", table.name, doc.id)
+                    else:
+                        logger.warning("Skipping conflicting Firestore row %s/%s", table.name, doc.id)
+
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to restore data from Firestore.")
+        raise
+    finally:
+        db.info.pop(_RESTORING_KEY, None)
+
+    return restored

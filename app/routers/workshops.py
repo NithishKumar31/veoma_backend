@@ -26,7 +26,7 @@ def list_workshops(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    query = db.query(Workshop)
+    query = db.query(Workshop).filter(Workshop.created_by == current_user.id)
     if category:
         query = query.filter(Workshop.category == category)
     if status:
@@ -39,7 +39,10 @@ def get_workshop(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    ws = db.query(Workshop).filter((Workshop.id == workshop_id) | (Workshop.workshop_code == workshop_id)).first()
+    ws = db.query(Workshop).filter(
+        ((Workshop.id == workshop_id) | (Workshop.workshop_code == workshop_id)),
+        Workshop.created_by == current_user.id
+    ).first()
     if not ws:
         raise HTTPException(status_code=404, detail="Workshop not found")
     return ws
@@ -68,7 +71,8 @@ def create_workshop(
         total_expenses=Decimal("0.00"),
         net_profit=Decimal("0.00"),
         status="UPCOMING",
-        notes=ws_in.notes
+        notes=ws_in.notes,
+        created_by=current_user.id
     )
     db.add(ws)
     db.flush()
@@ -93,7 +97,10 @@ def add_participant(
     db: Session = Depends(get_db),
     current_user: User = Depends(check_permission("can_manage_workshops"))
 ):
-    ws = db.query(Workshop).filter((Workshop.id == workshop_id) | (Workshop.workshop_code == workshop_id)).first()
+    ws = db.query(Workshop).filter(
+        ((Workshop.id == workshop_id) | (Workshop.workshop_code == workshop_id)),
+        Workshop.created_by == current_user.id
+    ).first()
     if not ws:
         raise HTTPException(status_code=404, detail="Workshop not found")
 
@@ -133,7 +140,10 @@ def add_workshop_expense(
     db: Session = Depends(get_db),
     current_user: User = Depends(check_permission("can_manage_workshops"))
 ):
-    ws = db.query(Workshop).filter((Workshop.id == workshop_id) | (Workshop.workshop_code == workshop_id)).first()
+    ws = db.query(Workshop).filter(
+        ((Workshop.id == workshop_id) | (Workshop.workshop_code == workshop_id)),
+        Workshop.created_by == current_user.id
+    ).first()
     if not ws:
         raise HTTPException(status_code=404, detail="Workshop not found")
 

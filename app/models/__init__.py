@@ -3,7 +3,7 @@ from .entities import (
     OrderPayment, InventoryItem, InventoryPurchase, InventoryMovement,
     ExpenseCategory, DailyExpense, Employee, SalaryRecord, RentRecord,
     RecurringExpense, Workshop, WorkshopParticipant, WorkshopExpense,
-    CompanySetting, AuditLog
+    CompanySetting, AuditLog, DeletionRequest
 )
 
 __all__ = [
@@ -11,5 +11,6 @@ __all__ = [
     "OrderProductionItem", "OrderPayment", "InventoryItem", "InventoryPurchase",
     "InventoryMovement", "ExpenseCategory", "DailyExpense", "Employee",
     "SalaryRecord", "RentRecord", "RecurringExpense", "Workshop",
-    "WorkshopParticipant", "WorkshopExpense", "CompanySetting", "AuditLog"
+    "WorkshopParticipant", "WorkshopExpense", "CompanySetting", "AuditLog",
+    "DeletionRequest"
 ]

@@ -38,6 +38,7 @@ class Customer(Base):
     gstin = Column(String(32), nullable=True)
     customer_type = Column(String(32), default="INDIVIDUAL") # INDIVIDUAL, BUSINESS, INSTITUTION, OTHER
     notes = Column(Text, nullable=True)
+    created_by = Column(String(36), ForeignKey("users.id"), nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -55,6 +56,7 @@ class Printer(Base):
     purchase_cost = Column(Numeric(12, 2), default=Decimal("0.00"))
     status = Column(String(32), default="ACTIVE") # ACTIVE, MAINTENANCE, INACTIVE
     notes = Column(Text, nullable=True)
+    created_by = Column(String(36), ForeignKey("users.id"), nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     production_items = relationship("OrderProductionItem", back_populates="printer")
@@ -183,6 +185,7 @@ class InventoryItem(Base):
     min_threshold_grams = Column(Numeric(10, 2), default=Decimal("200.00"), nullable=False)
     avg_cost_per_gram = Column(Numeric(8, 2), default=Decimal("1.50"))
     is_active = Column(Boolean, default=True)
+    created_by = Column(String(36), ForeignKey("users.id"), nullable=True, index=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     movements = relationship("InventoryMovement", back_populates="item", cascade="all, delete-orphan")
@@ -265,6 +268,7 @@ class Employee(Base):
     base_salary = Column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     joining_date = Column(DateTime, nullable=True)
     is_active = Column(Boolean, default=True)
+    created_by = Column(String(36), ForeignKey("users.id"), nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     salaries = relationship("SalaryRecord", back_populates="employee")
@@ -320,6 +324,7 @@ class RecurringExpense(Base):
     default_day_of_month = Column(Integer, default=5)
     is_active = Column(Boolean, default=True)
     notes = Column(Text, nullable=True)
+    created_by = Column(String(36), ForeignKey("users.id"), nullable=True, index=True)
 
 
 class Workshop(Base):
@@ -343,6 +348,7 @@ class Workshop(Base):
     net_profit = Column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     status = Column(String(32), default="UPCOMING") # UPCOMING, ONGOING, COMPLETED, CANCELLED
     notes = Column(Text, nullable=True)
+    created_by = Column(String(36), ForeignKey("users.id"), nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     participants = relationship("WorkshopParticipant", back_populates="workshop", cascade="all, delete-orphan")
@@ -409,3 +415,19 @@ class AuditLog(Base):
     timestamp = Column(DateTime, default=datetime.utcnow, index=True)
 
     user = relationship("User", back_populates="audit_logs")
+
+
+class DeletionRequest(Base):
+    __tablename__ = "deletion_requests"
+
+    id = Column(String(36), primary_key=True, default=gen_uuid)
+    module = Column(String(32), nullable=False, index=True) # ORDERS, EXPENSES, USERS
+    record_id = Column(String(64), nullable=False, index=True)
+    requested_by = Column(String(36), ForeignKey("users.id"), nullable=False, index=True)
+    reason = Column(Text, nullable=True)
+    status = Column(String(32), default="PENDING", nullable=False, index=True) # PENDING, APPROVED, REJECTED, EXECUTED
+    approved_by = Column(String(36), ForeignKey("users.id"), nullable=True)
+    review_remarks = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    reviewed_at = Column(DateTime, nullable=True)
+    executed_at = Column(DateTime, nullable=True)

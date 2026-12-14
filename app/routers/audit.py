@@ -16,7 +16,7 @@ def list_audit_logs(
     db: Session = Depends(get_db),
     admin: User = Depends(require_super_admin)
 ):
-    query = db.query(AuditLog)
+    query = db.query(AuditLog).filter(AuditLog.user_id == admin.id)
     if module:
         query = query.filter(AuditLog.module == module.upper().strip())
     if action:

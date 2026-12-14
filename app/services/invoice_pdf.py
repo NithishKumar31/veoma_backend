@@ -21,15 +21,48 @@ def generate_invoice_pdf(order_data: dict) -> io.BytesIO:
     c = canvas.Canvas(buffer, pagesize=A4)
     width, height = A4 # 595.27 x 841.89
 
-    # Palette
-    BLUE_DARK = colors.HexColor("#1e3a8a")
-    BLUE_MID = colors.HexColor("#2563eb")
-    BLUE_LIGHT = colors.HexColor("#3b82f6")
-    CYAN_LIGHT = colors.HexColor("#00c5d7")
-    CYAN_DARK = colors.HexColor("#0288d1")
+    # Palette (matching UI invoice preview)
+    BLUE_DARK = colors.HexColor("#0b1e4d")
+    BLUE_MID = colors.HexColor("#16367a")
+    BLUE_LIGHT = colors.HexColor("#2563eb")
+    CYAN_LIGHT = colors.HexColor("#06b6d4")
+    CYAN_DARK = colors.HexColor("#0284c7")
+    GREEN_CHECK = colors.HexColor("#16a34a")
     TEXT_BLACK = colors.HexColor("#111827")
     TEXT_MUTED = colors.HexColor("#4b5563")
     LINE_GRAY = colors.HexColor("#d1d5db")
+
+    def _fmt_num(val) -> str:
+        d = Decimal(str(val if val is not None else 0))
+        if d == d.to_integral_value():
+            return f"{int(d):,}"
+        return f"{d:,.2f}"
+
+    def _draw_rupee_right(value_str: str, right_x: float, y: float, font_name: str, font_size: float):
+        """Draw crisp vector ₹ symbol immediately before a right-aligned amount."""
+        c.setFont(font_name, font_size)
+        num_w = c.stringWidth(value_str, font_name, font_size)
+        c.drawRightString(right_x, y, value_str)
+
+        # Position rupee symbol just left of the number
+        s = font_size * 0.72
+        rx = right_x - num_w - s * 0.95
+        ry = y
+        c.saveState()
+        c.setStrokeColor(TEXT_BLACK)
+        c.setLineWidth(max(0.75, font_size * 0.085))
+        c.setLineCap(1)
+        c.setLineJoin(1)
+        # Top horizontal bar & middle horizontal bar
+        c.line(rx, ry + s * 0.95, rx + s * 0.78, ry + s * 0.95)
+        c.line(rx, ry + s * 0.65, rx + s * 0.78, ry + s * 0.65)
+        # Curved bowl from top-left to mid-left
+        p = c.beginPath()
+        p.moveTo(rx + s * 0.22, ry + s * 0.95)
+        p.curveTo(rx + s * 0.72, ry + s * 0.95, rx + s * 0.72, ry + s * 0.35, rx + s * 0.12, ry + s * 0.35)
+        p.lineTo(rx + s * 0.68, ry)
+        c.drawPath(p, fill=0, stroke=1)
+        c.restoreState()
 
     # =========================================================================
     # 1. TOP GEOMETRIC BLUE BANNER WITH DOTTED TEXTURE
@@ -118,23 +151,25 @@ def generate_invoice_pdf(order_data: dict) -> io.BytesIO:
     # Draw Veoma Labs Squircle Logo with 'V' (Left of company name)
     logo_size = 32
     name_width = c.stringWidth(company_name, "Helvetica-Bold", 20)
-    logo_x = (width - 50) - name_width - logo_size - 12
-    logo_y = 705
+    logo_x = (width - 50) - name_width - logo_size - 14
+    logo_y = 704
 
-    # Rounded squircle background with rich blue/cyan styling
-    c.setFillColor(colors.HexColor("#2563eb"))
-    c.roundRect(logo_x, logo_y, logo_size, logo_size, 7, fill=1, stroke=0)
+    # Rounded squircle background with blue/cyan split matching UI logo
+    c.setFillColor(CYAN_DARK)
+    c.roundRect(logo_x, logo_y, logo_size, logo_size, 8, fill=1, stroke=0)
+    c.setFillColor(CYAN_LIGHT)
+    c.roundRect(logo_x + 2, logo_y + 2, logo_size - 4, (logo_size - 4) * 0.55, 6, fill=1, stroke=0)
     # White 'V' in the center
     c.setFillColor(colors.white)
-    c.setFont("Helvetica-Bold", 19)
-    c.drawCentredString(logo_x + (logo_size / 2), logo_y + 8, "V")
+    c.setFont("Helvetica-Bold", 18)
+    c.drawCentredString(logo_x + (logo_size / 2), logo_y + 9, "V")
 
-    # Company Name & INVOICE
+    # Company Name & letter-spaced INVOICE
     c.setFillColor(TEXT_BLACK)
     c.setFont("Helvetica-Bold", 20)
-    c.drawRightString(width - 50, 725, company_name)
-    c.setFont("Helvetica", 11)
-    c.drawRightString(width - 50, 708, "INVOICE")
+    c.drawRightString(width - 50, 724, company_name)
+    c.setFont("Helvetica-Bold", 9.5)
+    c.drawRightString(width - 50, 707, "I N V O I C E")
 
     # Invoice Date & Invoice No
     c.setFont("Helvetica", 9)
@@ -147,27 +182,20 @@ def generate_invoice_pdf(order_data: dict) -> io.BytesIO:
     c.setFont("Helvetica-Bold", 8.5)
     c.drawRightString(width - 50, 654, f"GST No. - {gstin}")
     c.setFont("Helvetica", 8)
-    # Split address if needed
-    addr_parts = [p.strip() for p in address.split(",")]
-    if len(addr_parts) >= 3:
-        c.drawRightString(width - 50, 640, f"Address - {addr_parts[0]}, {addr_parts[1]},")
-        c.drawRightString(width - 50, 628, ", ".join(addr_parts[2:]))
-    else:
-        c.drawRightString(width - 50, 640, f"Address - {address}")
+    c.drawRightString(width - 50, 640, f"Address - {address}")
 
-    # Payment Method & Bank Account Info
-    c.setFont("Helvetica-Bold", 8)
-    c.drawRightString(width - 50, 608, "PAYMENT METHOD - CASH / BANK")
-    # Draw checkmark over BANK
-    c.setStrokeColor(TEXT_BLACK)
-    c.setLineWidth(1.2)
-    c.line(width - 66, 611, width - 62, 607)
-    c.line(width - 62, 607, width - 54, 616)
+    # Payment Method & Green Checkmark (non-overlapping)
+    c.setFont("Helvetica-Bold", 8.5)
+    c.drawRightString(width - 66, 616, "PAYMENT METHOD - CASH / BANK")
+    c.setStrokeColor(GREEN_CHECK)
+    c.setLineWidth(1.5)
+    c.line(width - 61, 619, width - 58, 615)
+    c.line(width - 58, 615, width - 51, 624)
 
     c.setFont("Helvetica", 8)
-    c.drawRightString(width - 50, 594, f"Account No:  {account_no}")
-    c.drawRightString(width - 50, 581, f"Acoount Name: {account_name}")
-    c.drawRightString(width - 50, 568, f"Branch Name: {branch_name}")
+    c.drawRightString(width - 50, 600, f"Account No: {account_no}")
+    c.drawRightString(width - 50, 586, f"Account Name: {account_name}")
+    c.drawRightString(width - 50, 572, f"Branch Name: {branch_name}")
 
     # =========================================================================
     # 4. CUSTOMER "TO:" SECTION (TOP LEFT)
@@ -182,10 +210,15 @@ def generate_invoice_pdf(order_data: dict) -> io.BytesIO:
 
     c.setFont("Helvetica", 8.5)
     curr_y = 654
-    for line in cust_address.split("\n"):
-        if line.strip():
-            c.drawString(50, curr_y, line.strip())
+    for raw_line in cust_address.split("\n"):
+        line = raw_line.strip()
+        while line:
+            chunk = line[:42]
+            if len(line) > 42 and " " in chunk:
+                chunk = chunk.rsplit(" ", 1)[0]
+            c.drawString(50, curr_y, chunk)
             curr_y -= 13
+            line = line[len(chunk):].strip()
 
     if cust_gstin and cust_gstin != "None":
         c.setFont("Helvetica-Bold", 8.5)
@@ -199,16 +232,16 @@ def generate_invoice_pdf(order_data: dict) -> io.BytesIO:
     table_w = width - 100 # 495 pt
     header_h = 24
 
-    # Rounded Deep Blue Header Bar
+    # Pill-Shaped Deep Navy Header Bar
     c.setFillColor(BLUE_DARK)
-    c.roundRect(table_x, table_top - header_h, table_w, header_h, 6, fill=1, stroke=0)
+    c.roundRect(table_x, table_top - header_h, table_w, header_h, 12, fill=1, stroke=0)
 
     # Column Titles
     c.setFillColor(colors.white)
     c.setFont("Helvetica-Bold", 9.5)
-    c.drawString(table_x + 16, table_top - 16, "DESCRIPTION")
-    c.drawString(table_x + 195, table_top - 16, "QTY")
-    c.drawRightString(table_x + 355, table_top - 16, "PRICE")
+    c.drawString(table_x + 18, table_top - 16, "DESCRIPTION")
+    c.drawString(table_x + 250, table_top - 16, "QTY")
+    c.drawRightString(table_x + 380, table_top - 16, "PRICE")
     c.drawRightString(table_x + table_w - 20, table_top - 16, "TOTAL")
 
     # Populate Line Items
@@ -223,19 +256,22 @@ def generate_invoice_pdf(order_data: dict) -> io.BytesIO:
         price_val = itm.get("price", Decimal("0.00"))
         tot_val = itm.get("total", Decimal("0.00"))
 
-        c.setFont("Helvetica", 9.5)
-        c.drawString(table_x + 16, row_y, desc)
-        c.drawString(table_x + 195, row_y, str(qty_str))
-        c.drawRightString(table_x + 355, row_y, f"{price_val:,.0f}")
-        c.drawRightString(table_x + table_w - 20, row_y, f"{tot_val:,.0f}")
+        c.setFont("Helvetica-Bold", 9)
+        desc_display = desc if len(desc) <= 34 else desc[:31] + "..."
+        c.drawString(table_x + 18, row_y, desc_display)
+        c.setFont("Helvetica", 9)
+        c.drawString(table_x + 250, row_y, str(qty_str))
+        c.drawRightString(table_x + 380, row_y, _fmt_num(price_val))
+        c.setFont("Helvetica-Bold", 9)
+        c.drawRightString(table_x + table_w - 20, row_y, _fmt_num(tot_val))
 
         row_y -= line_h
 
     # Horizontal Line Below Table Items
     c.setStrokeColor(LINE_GRAY)
     c.setLineWidth(0.8)
-    table_bottom_y = min(row_y + 10, 420)
-    c.line(table_x, table_bottom_y, table_x + table_w, table_bottom_y)
+    table_bottom_y = row_y + 10
+    c.line(table_x + 6, table_bottom_y, table_x + table_w - 6, table_bottom_y)
 
     # =========================================================================
     # 6. TOTALS & SUMMARY SECTION (RIGHT-ALIGNED)
@@ -247,37 +283,37 @@ def generate_invoice_pdf(order_data: dict) -> io.BytesIO:
     grand_total = order_data.get("grand_total", Decimal("76490.00"))
 
     totals_y = table_bottom_y - 24
-    label_x = table_x + 280
+    label_x = table_x + 250
     value_x = table_x + table_w - 20
 
-    c.setFont("Helvetica", 9.5)
+    c.setFont("Helvetica-Bold", 9)
     c.drawString(label_x, totals_y, "SUB TOTAL")
-    c.drawRightString(value_x, totals_y, f"Rs.{subtotal:,.0f}")
+    _draw_rupee_right(_fmt_num(subtotal), value_x, totals_y, "Helvetica-Bold", 9)
 
-    totals_y -= 22
+    totals_y -= 20
     c.drawString(label_x, totals_y, "GST")
-    c.drawRightString(value_x, totals_y, f"Rs.{gst_val:,.0f}")
+    _draw_rupee_right(_fmt_num(gst_val), value_x, totals_y, "Helvetica-Bold", 9)
 
     totals_y -= 22
     c.setFont("Helvetica-Bold", 10)
     c.drawString(label_x, totals_y, "TOTAL")
-    c.drawRightString(value_x, totals_y, f"Rs.{total_val:,.0f}")
+    _draw_rupee_right(_fmt_num(total_val), value_x, totals_y, "Helvetica-Bold", 10)
 
     # Separator Line Above Courier
     totals_y -= 14
     c.setStrokeColor(LINE_GRAY)
     c.setLineWidth(0.8)
-    c.line(label_x - 5, totals_y, table_x + table_w, totals_y)
+    c.line(label_x, totals_y, table_x + table_w - 6, totals_y)
 
     totals_y -= 20
-    c.setFont("Helvetica", 9.5)
+    c.setFont("Helvetica-Bold", 9)
     c.drawString(label_x, totals_y, "Courier charge")
-    c.drawRightString(value_x, totals_y, f"Rs.{courier_val:,.0f}")
+    _draw_rupee_right(_fmt_num(courier_val), value_x, totals_y, "Helvetica-Bold", 9)
 
     totals_y -= 26
     c.setFont("Helvetica-Bold", 11)
     c.drawString(label_x, totals_y, "GRAND TOTAL")
-    c.drawRightString(value_x, totals_y, f"Rs.{grand_total:,.0f}")
+    _draw_rupee_right(_fmt_num(grand_total), value_x, totals_y, "Helvetica-Bold", 11)
 
     # =========================================================================
     # 7. FOOTER & SIGNATURE SECTION
@@ -285,11 +321,11 @@ def generate_invoice_pdf(order_data: dict) -> io.BytesIO:
     footer_y = 100
 
     # Left: Contact Info
-    c.setFont("Helvetica", 9)
+    c.setFont("Helvetica-Bold", 9)
     c.setFillColor(TEXT_BLACK)
     c.drawString(50, footer_y + 36, phone)
     c.drawString(50, footer_y + 20, email)
-    c.setFont("Helvetica", 7.5)
+    c.setFont("Helvetica-Oblique", 7.5)
     c.setFillColor(TEXT_MUTED)
     c.drawString(50, footer_y + 4, notice)
 

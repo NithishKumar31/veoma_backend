@@ -6,26 +6,34 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from .config import UPLOAD_DIR, COMPANY_NAME, COMPANY_TAGLINE, BASE_DIR
-from .database import engine, Base, SessionLocal
+from .database import engine, Base, SessionLocal, ensure_schema_columns
 from .seed import seed_data
-from .services.firestore_sync import register_firestore_sync, backfill_all_to_firestore
+from .services.firestore_sync import (
+    register_firestore_sync, backfill_all_to_firestore, restore_from_firestore
+)
 from .routers import (
     auth, users, customers, orders, inventory, printers,
-    expenses, salaries, workshops, gst, reports, settings, audit, backup
+    expenses, salaries, workshops, gst, reports, settings, audit, backup,
+    deletion_requests
 )
 
 register_firestore_sync()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: Ensure tables exist and seed default records
+    # Startup: Ensure tables & columns exist, restore persisted Firestore data, then seed defaults
     Base.metadata.create_all(bind=engine)
+    ensure_schema_columns()
     with SessionLocal() as db:
+        try:
+            restore_from_firestore(db, Base)
+        except Exception as exc:
+            print(f"-> Firestore restore skipped/failed: {exc}")
         seed_data(db)
         try:
             backfill_all_to_firestore(db, Base)
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"-> Firestore backfill skipped/failed: {exc}")
     yield
     # Shutdown
 
@@ -63,6 +71,7 @@ app.include_router(reports.router)
 app.include_router(settings.router)
 app.include_router(audit.router)
 app.include_router(backup.router)
+app.include_router(deletion_requests.router)
 
 @app.get("/api/health")
 def health_check():

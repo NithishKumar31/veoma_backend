@@ -20,7 +20,7 @@ def list_customers(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    query = db.query(Customer)
+    query = db.query(Customer).filter(Customer.created_by == current_user.id)
     if search:
         search_filter = f"%{search}%"
         query = query.filter(
@@ -39,8 +39,11 @@ def create_customer(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    # Check duplicate phone
-    existing = db.query(Customer).filter(Customer.phone == customer_in.phone.strip()).first()
+    # Check duplicate phone for this user
+    existing = db.query(Customer).filter(
+        Customer.phone == customer_in.phone.strip(),
+        Customer.created_by == current_user.id
+    ).first()
     if existing:
         return existing
 
@@ -53,7 +56,8 @@ def create_customer(
         address=customer_in.address,
         gstin=customer_in.gstin,
         customer_type=customer_in.customer_type,
-        notes=customer_in.notes
+        notes=customer_in.notes,
+        created_by=current_user.id
     )
     db.add(customer)
     db.flush()
@@ -77,11 +81,17 @@ def get_customer_details(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+    customer = db.query(Customer).filter(
+        Customer.id == customer_id,
+        Customer.created_by == current_user.id
+    ).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
 
-    orders = db.query(Order).filter(Order.customer_id == customer.id).order_by(Order.order_date.desc()).all()
+    orders = db.query(Order).filter(
+        Order.customer_id == customer.id,
+        Order.created_by == current_user.id
+    ).order_by(Order.order_date.desc()).all()
     total_orders = len(orders)
     total_order_value = sum((o.agreed_selling_price for o in orders), Decimal("0.00"))
     total_payments = sum((o.total_paid for o in orders), Decimal("0.00"))
@@ -116,7 +126,10 @@ def update_customer(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+    customer = db.query(Customer).filter(
+        Customer.id == customer_id,
+        Customer.created_by == current_user.id
+    ).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
 

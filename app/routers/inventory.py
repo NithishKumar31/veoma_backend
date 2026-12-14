@@ -20,7 +20,10 @@ def list_inventory_items(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    query = db.query(InventoryItem).filter(InventoryItem.is_active == True)
+    query = db.query(InventoryItem).filter(
+        InventoryItem.is_active == True,
+        InventoryItem.created_by == current_user.id
+    )
     if material_type:
         query = query.filter(InventoryItem.material_type == material_type.upper().strip())
     return query.order_by(InventoryItem.material_type, InventoryItem.colour).all()
@@ -32,6 +35,7 @@ def list_low_stock(
 ):
     return db.query(InventoryItem).filter(
         InventoryItem.is_active == True,
+        InventoryItem.created_by == current_user.id,
         InventoryItem.current_stock_grams <= InventoryItem.min_threshold_grams
     ).all()
 
@@ -49,7 +53,8 @@ def create_inventory_item(
         current_stock_grams=item_in.initial_stock_grams,
         min_threshold_grams=item_in.min_threshold_grams,
         avg_cost_per_gram=item_in.avg_cost_per_gram,
-        is_active=True
+        is_active=True,
+        created_by=current_user.id
     )
     db.add(item)
     db.flush()
@@ -111,7 +116,8 @@ def record_purchase(
         InventoryItem.material_type == purchase.material_type,
         InventoryItem.colour == purchase.colour,
         InventoryItem.brand == purchase.brand,
-        InventoryItem.is_active == True
+        InventoryItem.is_active == True,
+        InventoryItem.created_by == current_user.id
     ).first()
 
     if not item:
@@ -122,7 +128,8 @@ def record_purchase(
             spool_weight_grams=purchase.spool_weight_grams,
             current_stock_grams=Decimal("0.00"),
             min_threshold_grams=Decimal("300.00"),
-            avg_cost_per_gram=cost_per_gram
+            avg_cost_per_gram=cost_per_gram,
+            created_by=current_user.id
         )
         db.add(item)
         db.flush()
@@ -163,7 +170,10 @@ def manual_stock_adjustment(
     db: Session = Depends(get_db),
     current_user: User = Depends(check_permission("can_manage_inventory"))
 ):
-    item = db.query(InventoryItem).filter(InventoryItem.id == adj.inventory_item_id).first()
+    item = db.query(InventoryItem).filter(
+        InventoryItem.id == adj.inventory_item_id,
+        InventoryItem.created_by == current_user.id
+    ).first()
     if not item:
         raise HTTPException(status_code=404, detail="Inventory item not found")
 
@@ -214,7 +224,7 @@ def list_movements(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    query = db.query(InventoryMovement)
+    query = db.query(InventoryMovement).filter(InventoryMovement.performed_by == current_user.id)
     if item_id:
         query = query.filter(InventoryMovement.inventory_item_id == item_id)
     return query.order_by(InventoryMovement.created_at.desc()).limit(limit).all()

@@ -20,7 +20,10 @@ def generate_expense_code(db: Session) -> str:
     return f"EXP-{year}-{count + 1:04d}"
 
 @router.get("/categories")
-def list_categories(db: Session = Depends(get_db)):
+def list_categories(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
     return db.query(ExpenseCategory).filter(ExpenseCategory.is_active == True).all()
 
 @router.post("/categories")
@@ -50,7 +53,7 @@ def list_expenses(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    query = db.query(DailyExpense)
+    query = db.query(DailyExpense).filter(DailyExpense.created_by == current_user.id)
     if not include_archived:
         query = query.filter(DailyExpense.is_archived == False)
     if category:
@@ -126,6 +129,7 @@ def get_daily_summary(
 
     # Daily expenses
     expenses = db.query(DailyExpense).filter(
+        DailyExpense.created_by == current_user.id,
         DailyExpense.is_archived == False,
         DailyExpense.expense_date >= start_dt,
         DailyExpense.expense_date <= end_dt
@@ -139,6 +143,7 @@ def get_daily_summary(
 
     # Orders created on this date
     orders = db.query(Order).filter(
+        Order.created_by == current_user.id,
         Order.order_date >= start_dt,
         Order.order_date <= end_dt
     ).all()
@@ -148,7 +153,8 @@ def get_daily_summary(
 
     # Payments received on this date
     from ..models import OrderPayment
-    payments = db.query(OrderPayment).filter(
+    payments = db.query(OrderPayment).join(Order).filter(
+        Order.created_by == current_user.id,
         OrderPayment.payment_date >= start_dt,
         OrderPayment.payment_date <= end_dt
     ).all()
@@ -156,13 +162,15 @@ def get_daily_summary(
 
     # Workshop revenue & expenses on this date
     from ..models import WorkshopExpense, WorkshopParticipant
-    ws_expenses = db.query(WorkshopExpense).filter(
+    ws_expenses = db.query(WorkshopExpense).join(Workshop).filter(
+        Workshop.created_by == current_user.id,
         WorkshopExpense.expense_date >= start_dt,
         WorkshopExpense.expense_date <= end_dt
     ).all()
     total_ws_expenses = sum((w.amount for w in ws_expenses), Decimal("0.00"))
 
-    ws_participants = db.query(WorkshopParticipant).filter(
+    ws_participants = db.query(WorkshopParticipant).join(Workshop).filter(
+        Workshop.created_by == current_user.id,
         WorkshopParticipant.created_at >= start_dt,
         WorkshopParticipant.created_at <= end_dt
     ).all()
@@ -191,15 +199,19 @@ def get_daily_summary(
 def archive_expense(
     expense_id: str,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    current_user: User = Depends(get_current_user)
 ):
-    exp = db.query(DailyExpense).filter(DailyExpense.id == expense_id).first()
+    exp = db.query(DailyExpense).filter(
+        DailyExpense.id == expense_id,
+        DailyExpense.created_by == current_user.id
+    ).first()
     if not exp:
         raise HTTPException(status_code=404, detail="Expense not found")
+
     exp.is_archived = True
     log_audit(
         db=db,
-        user=admin,
+        user=current_user,
         action="DELETE",
         module="EXPENSES",
         record_id=exp.id,

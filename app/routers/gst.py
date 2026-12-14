@@ -18,7 +18,10 @@ def get_gst_sales_register(
     db: Session = Depends(get_db),
     admin: User = Depends(require_super_admin)
 ):
-    query = db.query(Order).join(Customer).filter(Order.gst_applicable == True)
+    query = db.query(Order).join(Customer).filter(
+        Order.gst_applicable == True,
+        Order.created_by == admin.id
+    )
 
     if month:
         # e.g. 2026-11

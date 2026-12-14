@@ -596,3 +596,30 @@ class AuditLogResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class DeletionRequestCreate(BaseModel):
+    module: str
+    record_id: str
+    reason: Optional[str] = None
+
+
+class DeletionRequestReview(BaseModel):
+    review_remarks: Optional[str] = None
+
+
+class DeletionRequestResponse(BaseModel):
+    id: str
+    module: str
+    record_id: str
+    requested_by: str
+    reason: Optional[str]
+    status: str
+    approved_by: Optional[str]
+    review_remarks: Optional[str]
+    created_at: datetime
+    reviewed_at: Optional[datetime]
+    executed_at: Optional[datetime]
+
+    class Config:
+        from_attributes = True

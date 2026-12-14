@@ -20,7 +20,7 @@ def list_employees(
     db: Session = Depends(get_db),
     admin: User = Depends(require_super_admin)
 ):
-    return db.query(Employee).order_by(Employee.created_at.desc()).all()
+    return db.query(Employee).filter(Employee.created_by == admin.id).order_by(Employee.created_at.desc()).all()
 
 @router.post("/employees", response_model=EmployeeResponse)
 def add_employee(
@@ -39,7 +39,8 @@ def add_employee(
         email=emp_in.email.strip() if emp_in.email else None,
         base_salary=emp_in.base_salary,
         joining_date=emp_in.joining_date or datetime.utcnow(),
-        is_active=True
+        is_active=True,
+        created_by=admin.id
     )
     db.add(emp)
     db.flush()
@@ -65,7 +66,7 @@ def list_salaries(
     db: Session = Depends(get_db),
     admin: User = Depends(require_super_admin)
 ):
-    query = db.query(SalaryRecord).join(Employee)
+    query = db.query(SalaryRecord).join(Employee).filter(SalaryRecord.recorded_by == admin.id)
     if month:
         query = query.filter(SalaryRecord.salary_month == month)
     if employee_id:
@@ -85,7 +86,10 @@ def record_salary_entry(
     db: Session = Depends(get_db),
     admin: User = Depends(require_super_admin)
 ):
-    emp = db.query(Employee).filter(Employee.id == sal_in.employee_id).first()
+    emp = db.query(Employee).filter(
+        Employee.id == sal_in.employee_id,
+        Employee.created_by == admin.id
+    ).first()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
 
@@ -143,7 +147,7 @@ def list_rent_records(
     db: Session = Depends(get_db),
     admin: User = Depends(require_super_admin)
 ):
-    return db.query(RentRecord).order_by(RentRecord.rent_month.desc()).all()
+    return db.query(RentRecord).filter(RentRecord.recorded_by == admin.id).order_by(RentRecord.rent_month.desc()).all()
 
 @router.post("/rent", response_model=RentRecordResponse)
 def record_rent_payment(
@@ -190,7 +194,7 @@ def list_recurring_expenses(
     db: Session = Depends(get_db),
     admin: User = Depends(require_super_admin)
 ):
-    return db.query(RecurringExpense).all()
+    return db.query(RecurringExpense).filter(RecurringExpense.created_by == admin.id).all()
 
 @router.post("/recurring", response_model=RecurringExpenseResponse)
 def add_recurring_expense(
@@ -204,7 +208,8 @@ def add_recurring_expense(
         monthly_amount=rec_in.monthly_amount,
         default_day_of_month=rec_in.default_day_of_month,
         is_active=True,
-        notes=rec_in.notes
+        notes=rec_in.notes,
+        created_by=admin.id
     )
     db.add(rec)
     db.commit()

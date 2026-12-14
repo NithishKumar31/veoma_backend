@@ -4,12 +4,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import CompanySetting, MaterialRate, User
-from ..auth import require_super_admin, log_audit
+from ..auth import get_current_user, require_super_admin, log_audit
 
 router = APIRouter(prefix="/api/settings", tags=["Settings"])
 
 @router.get("")
-def get_all_settings(db: Session = Depends(get_db)):
+def get_all_settings(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
     settings_records = db.query(CompanySetting).all()
     material_rates = db.query(MaterialRate).all()
     return {

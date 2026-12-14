@@ -15,13 +15,16 @@ def list_printers(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    printers = db.query(Printer).all()
+    printers = db.query(Printer).filter(
+        (Printer.created_by == current_user.id) | (Printer.created_by == None)
+    ).all()
     results = []
 
     for p in printers:
-        # Calculate stats for this printer
+        # Calculate stats for this printer (only for current_user's orders)
         items = db.query(OrderProductionItem).join(Order).filter(
-            OrderProductionItem.printer_id == p.id
+            OrderProductionItem.printer_id == p.id,
+            Order.created_by == current_user.id
         ).all()
 
         completed_orders = set()
@@ -65,7 +68,8 @@ def add_printer(
         purchase_date=printer_in.purchase_date,
         purchase_cost=printer_in.purchase_cost,
         status=printer_in.status,
-        notes=printer_in.notes
+        notes=printer_in.notes,
+        created_by=admin.id
     )
     db.add(printer)
     db.flush()

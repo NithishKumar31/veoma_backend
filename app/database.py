@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 from sqlalchemy.engine import Engine
 from .config import DATABASE_URL
@@ -25,6 +25,28 @@ def set_sqlite_pragma(dbapi_connection, connection_record):
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 Base = declarative_base()
+
+
+def ensure_schema_columns():
+    """Add missing ownership columns to existing databases without destructive migrations."""
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    target_tables = [
+        "customers",
+        "printers",
+        "inventory_items",
+        "employees",
+        "recurring_expenses",
+        "workshops",
+    ]
+    with engine.begin() as conn:
+        for table in target_tables:
+            if table not in existing_tables:
+                continue
+            cols = {c["name"] for c in inspector.get_columns(table)}
+            if "created_by" not in cols:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN created_by VARCHAR(36)"))
+
 
 def get_db():
     db = SessionLocal()

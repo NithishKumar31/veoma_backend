@@ -8,7 +8,7 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from sqlalchemy.orm import Session
 from ..models import Order, Customer, DailyExpense, Workshop
 
-def generate_pdf_report(db: Session, report_type: str, start_date: str = None, end_date: str = None) -> io.BytesIO:
+def generate_pdf_report(db: Session, report_type: str, start_date: str = None, end_date: str = None, user_id: str = None) -> io.BytesIO:
     output = io.BytesIO()
     doc = SimpleDocTemplate(
         output,
@@ -40,7 +40,7 @@ def generate_pdf_report(db: Session, report_type: str, start_date: str = None, e
     elements = []
     elements.append(Paragraph("VEOMA LABS — BUSINESS MANAGEMENT SYSTEM", title_style))
     elements.append(Paragraph(
-        f"Official Report: {report_type.upper()} | Date Generated: {datetime.utcnow().strftime('%d-%m-%Y %H:%M UTC')} | Currency: INR (₹)",
+        f"Official Report: {report_type.upper()} | Date Generated: {datetime.utcnow().strftime('%d-%m-%Y %H:%M UTC')} | Currency: INR (Rs.)",
         subtitle_style
     ))
 
@@ -48,7 +48,10 @@ def generate_pdf_report(db: Session, report_type: str, start_date: str = None, e
 
     if report_type.upper() == "ORDERS":
         table_data.append(["Order ID", "Customer", "Phone", "Model Name", "Status", "Date", "Direct Cost", "Price", "Paid", "Balance"])
-        orders = db.query(Order).join(Customer).order_by(Order.order_date.desc()).limit(50).all()
+        orders_q = db.query(Order).join(Customer)
+        if user_id:
+            orders_q = orders_q.filter(Order.created_by == user_id)
+        orders = orders_q.order_by(Order.order_date.desc()).limit(50).all()
 
         total_cost = Decimal("0.00")
         total_rev = Decimal("0.00")
@@ -63,10 +66,10 @@ def generate_pdf_report(db: Session, report_type: str, start_date: str = None, e
                 (o.model_name[:18] + '..') if len(o.model_name) > 18 else o.model_name,
                 o.order_status,
                 o.order_date.strftime("%d-%m-%Y"),
-                f"₹{o.total_direct_cost:,.2f}",
-                f"₹{o.agreed_selling_price:,.2f}",
-                f"₹{o.total_paid:,.2f}",
-                f"₹{o.remaining_balance:,.2f}"
+                f"Rs.{o.total_direct_cost:,.2f}",
+                f"Rs.{o.agreed_selling_price:,.2f}",
+                f"Rs.{o.total_paid:,.2f}",
+                f"Rs.{o.remaining_balance:,.2f}"
             ])
             total_cost += o.total_direct_cost
             total_rev += o.agreed_selling_price
@@ -75,12 +78,15 @@ def generate_pdf_report(db: Session, report_type: str, start_date: str = None, e
 
         table_data.append([
             "TOTALS", "", "", "", "", "",
-            f"₹{total_cost:,.2f}", f"₹{total_rev:,.2f}", f"₹{total_paid:,.2f}", f"₹{total_bal:,.2f}"
+            f"Rs.{total_cost:,.2f}", f"Rs.{total_rev:,.2f}", f"Rs.{total_paid:,.2f}", f"Rs.{total_bal:,.2f}"
         ])
 
     elif report_type.upper() == "EXPENSES":
         table_data.append(["Code", "Date", "Category", "Description", "Amount", "Method", "Paid By"])
-        expenses = db.query(DailyExpense).filter(DailyExpense.is_archived == False).order_by(DailyExpense.expense_date.desc()).limit(60).all()
+        exp_q = db.query(DailyExpense).filter(DailyExpense.is_archived == False)
+        if user_id:
+            exp_q = exp_q.filter(DailyExpense.created_by == user_id)
+        expenses = exp_q.order_by(DailyExpense.expense_date.desc()).limit(60).all()
         total_exp = Decimal("0.00")
         for e in expenses:
             table_data.append([
@@ -88,12 +94,12 @@ def generate_pdf_report(db: Session, report_type: str, start_date: str = None, e
                 e.expense_date.strftime("%d-%m-%Y"),
                 e.category,
                 (e.description[:35] + '..') if len(e.description) > 35 else e.description,
-                f"₹{e.amount:,.2f}",
+                f"Rs.{e.amount:,.2f}",
                 e.payment_method,
                 e.paid_by
             ])
             total_exp += e.amount
-        table_data.append(["TOTALS", "", "", "", f"₹{total_exp:,.2f}", "", ""])
+        table_data.append(["TOTALS", "", "", "", f"Rs.{total_exp:,.2f}", "", ""])
 
     # Create Table with styling
     t = Table(table_data, repeatRows=1)

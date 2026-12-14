@@ -34,7 +34,11 @@ def generate_payment_code(db: Session, order_id_str: str) -> str:
     return f"PAY-{order_id_str}-{count + 1:02d}"
 
 @router.post("/suggest-price", response_model=PriceSuggestionResponse)
-def get_price_suggestion(req: PriceSuggestionRequest, db: Session = Depends(get_db)):
+def get_price_suggestion(
+    req: PriceSuggestionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
     # Calculate production costs for items
     calculated_items = []
     base_prod_total = Decimal("0.00")
@@ -94,7 +98,7 @@ def list_orders(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    query = db.query(Order).join(Customer)
+    query = db.query(Order).join(Customer).filter(Order.created_by == current_user.id)
 
     if search:
         search_filter = f"%{search}%"
@@ -135,7 +139,10 @@ def get_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id)).first()
+    order = db.query(Order).filter(
+        ((Order.id == order_id) | (Order.order_id == order_id)),
+        Order.created_by == current_user.id
+    ).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
@@ -156,14 +163,20 @@ def create_order(
     clean_gstin = order_in.customer_gstin.strip().upper() if order_in.customer_gstin and order_in.customer_gstin.strip() else None
 
     if order_in.customer_id:
-        customer = db.query(Customer).filter(Customer.id == order_in.customer_id).first()
+        customer = db.query(Customer).filter(
+            Customer.id == order_in.customer_id,
+            Customer.created_by == current_user.id
+        ).first()
         if customer and clean_gstin and not customer.gstin:
             customer.gstin = clean_gstin
             if customer.customer_type == "INDIVIDUAL":
                 customer.customer_type = "BUSINESS"
             db.flush()
     elif order_in.customer_phone and order_in.customer_name:
-        customer = db.query(Customer).filter(Customer.phone == order_in.customer_phone.strip()).first()
+        customer = db.query(Customer).filter(
+            Customer.phone == order_in.customer_phone.strip(),
+            Customer.created_by == current_user.id
+        ).first()
         if not customer:
             from .customers import generate_customer_code
             customer = Customer(
@@ -173,7 +186,8 @@ def create_order(
                 email=order_in.customer_email.strip() if order_in.customer_email else None,
                 address=order_in.customer_address,
                 gstin=clean_gstin,
-                customer_type="BUSINESS" if clean_gstin else "INDIVIDUAL"
+                customer_type="BUSINESS" if clean_gstin else "INDIVIDUAL",
+                created_by=current_user.id
             )
             db.add(customer)
             db.flush()
@@ -294,7 +308,8 @@ def create_order(
     for mat_type, est_grams in total_estimated_by_material.items():
         inv_item = db.query(InventoryItem).filter(
             InventoryItem.material_type == mat_type,
-            InventoryItem.is_active == True
+            InventoryItem.is_active == True,
+            InventoryItem.created_by == current_user.id
         ).first()
 
         if inv_item:
@@ -372,7 +387,10 @@ def update_order_status(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id)).first()
+    order = db.query(Order).filter(
+        ((Order.id == order_id) | (Order.order_id == order_id)),
+        Order.created_by == current_user.id
+    ).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
@@ -408,7 +426,10 @@ def record_order_payment(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id)).first()
+    order = db.query(Order).filter(
+        ((Order.id == order_id) | (Order.order_id == order_id)),
+        Order.created_by == current_user.id
+    ).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
@@ -471,7 +492,10 @@ def reconcile_actual_consumption(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id)).first()
+    order = db.query(Order).filter(
+        ((Order.id == order_id) | (Order.order_id == order_id)),
+        Order.created_by == current_user.id
+    ).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
@@ -499,7 +523,8 @@ def reconcile_actual_consumption(
     if diff != Decimal("0.00"):
         inv_item = db.query(InventoryItem).filter(
             InventoryItem.material_type == p_item.material_type,
-            InventoryItem.is_active == True
+            InventoryItem.is_active == True,
+            InventoryItem.created_by == current_user.id
         ).first()
         if inv_item:
             prev_stock = inv_item.current_stock_grams
@@ -542,9 +567,12 @@ def reconcile_actual_consumption(
 def delete_order(
     order_id: str,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin)
+    current_user: User = Depends(get_current_user)
 ):
-    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id)).first()
+    order = db.query(Order).filter(
+        ((Order.id == order_id) | (Order.order_id == order_id)),
+        Order.created_by == current_user.id
+    ).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
@@ -552,7 +580,7 @@ def delete_order(
     db.delete(order)
     log_audit(
         db=db,
-        user=admin,
+        user=current_user,
         action="DELETE",
         module="ORDERS",
         record_id=order_code,
@@ -625,7 +653,10 @@ def get_order_invoice_data(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id)).first()
+    order = db.query(Order).filter(
+        ((Order.id == order_id) | (Order.order_id == order_id)),
+        Order.created_by == current_user.id
+    ).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
@@ -647,7 +678,10 @@ def download_order_invoice_pdf(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    order = db.query(Order).filter((Order.id == order_id) | (Order.order_id == order_id)).first()
+    order = db.query(Order).filter(
+        ((Order.id == order_id) | (Order.order_id == order_id)),
+        Order.created_by == current_user.id
+    ).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 

@@ -61,7 +61,11 @@ def get_dashboard_summary(
     dt_start, dt_end = parse_date_range(filter_type, start_date, end_date)
 
     # 1. Orders metrics
-    orders_query = db.query(Order).filter(Order.order_date >= dt_start, Order.order_date <= dt_end)
+    orders_query = db.query(Order).filter(
+        Order.created_by == current_user.id,
+        Order.order_date >= dt_start,
+        Order.order_date <= dt_end
+    )
     orders = orders_query.all()
 
     total_orders = len(orders)
@@ -75,24 +79,33 @@ def get_dashboard_summary(
     gst_collected = sum((o.cgst_amount + o.sgst_amount + o.igst_amount for o in orders if o.gst_applicable), Decimal("0.00"))
 
     # Payments collected in this period
-    payments = db.query(OrderPayment).filter(
+    payments = db.query(OrderPayment).join(Order).filter(
+        Order.created_by == current_user.id,
         OrderPayment.payment_date >= dt_start,
         OrderPayment.payment_date <= dt_end
     ).all()
     total_payments_received = sum((p.amount for p in payments), Decimal("0.00"))
 
     # Outstanding customer payments across all active orders
-    all_unpaid_orders = db.query(Order).filter(Order.order_status != "CANCELLED").all()
+    all_unpaid_orders = db.query(Order).filter(
+        Order.created_by == current_user.id,
+        Order.order_status != "CANCELLED"
+    ).all()
     outstanding_customer_payments = sum((o.remaining_balance for o in all_unpaid_orders if o.remaining_balance > 0), Decimal("0.00"))
 
     # 2. Workshops metrics
-    workshops = db.query(Workshop).filter(Workshop.start_date >= dt_start, Workshop.start_date <= dt_end).all()
+    workshops = db.query(Workshop).filter(
+        Workshop.created_by == current_user.id,
+        Workshop.start_date >= dt_start,
+        Workshop.start_date <= dt_end
+    ).all()
     total_workshop_revenue = sum((w.total_revenue for w in workshops), Decimal("0.00"))
     total_workshop_expenses = sum((w.total_expenses for w in workshops), Decimal("0.00"))
     workshop_gross_contribution = total_workshop_revenue - total_workshop_expenses
 
     # 3. Daily general expenses
     daily_expenses_records = db.query(DailyExpense).filter(
+        DailyExpense.created_by == current_user.id,
         DailyExpense.is_archived == False,
         DailyExpense.expense_date >= dt_start,
         DailyExpense.expense_date <= dt_end
@@ -101,6 +114,7 @@ def get_dashboard_summary(
 
     # 4. Rent expenses in period
     rent_records = db.query(RentRecord).filter(
+        RentRecord.recorded_by == current_user.id,
         RentRecord.payment_date >= dt_start,
         RentRecord.payment_date <= dt_end
     ).all()
@@ -108,6 +122,7 @@ def get_dashboard_summary(
 
     # 5. Salaries paid in period
     salary_records = db.query(SalaryRecord).filter(
+        SalaryRecord.recorded_by == current_user.id,
         SalaryRecord.payment_date >= dt_start,
         SalaryRecord.payment_date <= dt_end
     ).all()
@@ -149,10 +164,15 @@ def get_dashboard_summary(
     expense_category_chart = [{"name": k, "value": float(v)} for k, v in cat_breakdown.items()]
 
     # Printer activity
-    printers = db.query(Printer).all()
+    printers = db.query(Printer).filter(
+        (Printer.created_by == current_user.id) | (Printer.created_by == None)
+    ).all()
     printer_activity_chart = []
     for p in printers:
-        p_items = db.query(OrderProductionItem).filter(OrderProductionItem.printer_id == p.id).all()
+        p_items = db.query(OrderProductionItem).join(Order).filter(
+            OrderProductionItem.printer_id == p.id,
+            Order.created_by == current_user.id
+        ).all()
         p_grams = sum((item.total_estimated_grams for item in p_items), Decimal("0.00"))
         printer_activity_chart.append({
             "printer": p.name,
@@ -198,19 +218,28 @@ def get_profit_and_loss_report(
     dt_start, dt_end = parse_date_range(filter_type, start_date, end_date)
 
     # 1. Orders Revenue & Direct Costs
-    orders = db.query(Order).filter(Order.order_date >= dt_start, Order.order_date <= dt_end).all()
+    orders = db.query(Order).filter(
+        Order.created_by == admin.id,
+        Order.order_date >= dt_start,
+        Order.order_date <= dt_end
+    ).all()
     order_revenue = sum((o.agreed_selling_price for o in orders), Decimal("0.00"))
     order_direct_costs = sum((o.total_direct_cost for o in orders), Decimal("0.00"))
     order_gross_contribution = order_revenue - order_direct_costs
 
     # 2. Workshops Revenue & Expenses
-    workshops = db.query(Workshop).filter(Workshop.start_date >= dt_start, Workshop.start_date <= dt_end).all()
+    workshops = db.query(Workshop).filter(
+        Workshop.created_by == admin.id,
+        Workshop.start_date >= dt_start,
+        Workshop.start_date <= dt_end
+    ).all()
     workshop_revenue = sum((w.total_revenue for w in workshops), Decimal("0.00"))
     workshop_expenses = sum((w.total_expenses for w in workshops), Decimal("0.00"))
     workshop_gross_contribution = workshop_revenue - workshop_expenses
 
     # 3. General Daily Expenses
     daily_expenses = db.query(DailyExpense).filter(
+        DailyExpense.created_by == admin.id,
         DailyExpense.is_archived == False,
         DailyExpense.expense_date >= dt_start,
         DailyExpense.expense_date <= dt_end
@@ -219,6 +248,7 @@ def get_profit_and_loss_report(
 
     # 4. Monthly Rent
     rent_records = db.query(RentRecord).filter(
+        RentRecord.recorded_by == admin.id,
         RentRecord.payment_date >= dt_start,
         RentRecord.payment_date <= dt_end
     ).all()
@@ -226,6 +256,7 @@ def get_profit_and_loss_report(
 
     # 5. Salaries Paid
     salary_records = db.query(SalaryRecord).filter(
+        SalaryRecord.recorded_by == admin.id,
         SalaryRecord.payment_date >= dt_start,
         SalaryRecord.payment_date <= dt_end
     ).all()
@@ -261,7 +292,7 @@ def export_excel(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    excel_stream = generate_excel_report(db, report_type, start_date, end_date)
+    excel_stream = generate_excel_report(db, report_type, start_date, end_date, user_id=current_user.id)
     filename = f"veoma_labs_{report_type.lower()}_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.xlsx"
     return StreamingResponse(
         excel_stream,
@@ -277,7 +308,7 @@ def export_pdf(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    pdf_stream = generate_pdf_report(db, report_type, start_date, end_date)
+    pdf_stream = generate_pdf_report(db, report_type, start_date, end_date, user_id=current_user.id)
     filename = f"veoma_labs_{report_type.lower()}_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.pdf"
     return StreamingResponse(
         pdf_stream,
