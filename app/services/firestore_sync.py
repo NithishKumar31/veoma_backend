@@ -128,7 +128,7 @@ def _after_commit(session: Session) -> None:
                     batch.delete(ref)
                 else:
                     batch.set(ref, data, merge=True)
-            batch.commit()
+            batch.commit(timeout=10.0)
     except Exception:
         logger.exception("Failed to sync %d database operation(s) to Firestore.", len(ops))
 
@@ -165,7 +165,7 @@ def backfill_all_to_firestore(db: Session, base_cls: Any) -> int:
         batch = client.batch()
         for col, doc_id, data in ops[i:i + 450]:
             batch.set(client.collection(col).document(doc_id), data, merge=True)
-        batch.commit()
+        batch.commit(timeout=10.0)
         total += len(ops[i:i + 450])
 
     return total
@@ -232,7 +232,7 @@ def restore_from_firestore(db: Session, base_cls: Any) -> int:
             model_cls = mapper.class_
             col_map = {attr.key: attr.columns[0] for attr in mapper.column_attrs if attr.columns}
 
-            docs = list(client.collection(table.name).stream())
+            docs = list(client.collection(table.name).stream(timeout=10.0))
             if not docs:
                 continue
 
