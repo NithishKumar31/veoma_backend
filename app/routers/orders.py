@@ -249,7 +249,7 @@ def create_order(
     order = Order(
         order_id=order_code,
         customer_id=customer.id,
-        order_date=datetime.utcnow(),
+        order_date=order_in.order_date or datetime.utcnow(),
         expected_delivery_date=order_in.expected_delivery_date,
         model_name=order_in.model_name.strip(),
         image_url=order_in.image_url,

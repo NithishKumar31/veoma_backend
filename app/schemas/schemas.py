@@ -181,6 +181,7 @@ class OrderCreate(BaseModel):
     customer_gstin: Optional[str] = None
 
     model_name: str
+    order_date: Optional[datetime] = None
     expected_delivery_date: Optional[datetime] = None
     description: Optional[str] = None
     quantity: int = 1
@@ -210,7 +211,7 @@ class OrderCreate(BaseModel):
     initial_payment: Optional[OrderPaymentCreate] = None
     production_notes: Optional[str] = None
 
-    @field_validator("expected_delivery_date", "image_url", "description", "production_notes", "customer_email", "customer_address", mode="before")
+    @field_validator("order_date", "expected_delivery_date", "image_url", "description", "production_notes", "customer_email", "customer_address", mode="before")
     @classmethod
     def empty_str_to_none(cls, v):
         if v == "" or (isinstance(v, str) and not v.strip()):
@@ -358,6 +359,13 @@ class DailyExpenseCreate(BaseModel):
     paid_by: str = "Company Account"
     receipt_url: Optional[str] = None
     notes: Optional[str] = None
+
+    @field_validator("expense_date", "receipt_url", "notes", mode="before")
+    @classmethod
+    def empty_str_to_none(cls, v):
+        if v == "" or (isinstance(v, str) and not v.strip()):
+            return None
+        return v
 
 class DailyExpenseResponse(BaseModel):
     id: str
