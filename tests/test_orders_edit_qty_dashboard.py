@@ -131,3 +131,40 @@ def test_quantity_scaling_and_order_edit_and_dashboard_breakdowns():
             assert Decimal(str(dash["gst_breakdown"]["sgst"])) == Decimal("135.00")
         finally:
             app.dependency_overrides.clear()
+
+
+def test_docs_disabled_and_all_data_endpoints_require_auth():
+    with patch("app.services.firestore_sync._has_service_account", return_value=False):
+        client, _ = _setup()
+        try:
+            # Public docs & schema must be disabled by default
+            assert client.get("/docs").status_code == 404
+            assert client.get("/redoc").status_code == 404
+            assert client.get("/openapi.json").status_code == 404
+
+            # Security headers present on responses
+            health = client.get("/api/health")
+            assert health.status_code == 200
+            assert health.headers.get("x-content-type-options") == "nosniff"
+            assert health.headers.get("x-frame-options") == "DENY"
+            assert health.headers.get("cache-control") == "no-store"
+
+            # All data endpoints require JWT
+            for path in [
+                "/api/orders",
+                "/api/expenses",
+                "/api/expenses/categories",
+                "/api/customers",
+                "/api/workshops",
+                "/api/inventory",
+                "/api/printers",
+                "/api/settings",
+                "/api/reports/dashboard",
+                "/api/users",
+                "/api/audit",
+                "/api/gst/sales-register",
+                "/api/backup",
+            ]:
+                assert client.get(path).status_code == 401, f"Expected 401 for {path}"
+        finally:
+            app.dependency_overrides.clear()

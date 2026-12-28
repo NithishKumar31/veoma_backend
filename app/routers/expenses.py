@@ -113,11 +113,17 @@ def upload_receipt(
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user)
 ):
-    ext = os.path.splitext(file.filename)[1].lower()
+    allowed_exts = {".jpg", ".jpeg", ".png", ".webp", ".pdf"}
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in allowed_exts:
+        raise HTTPException(status_code=400, detail="Unsupported file type. Allowed: jpg, jpeg, png, webp, pdf")
+    content = file.file.read()
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large (max 10 MB)")
     filename = f"receipt_{uuid.uuid4().hex}{ext}"
     filepath = UPLOAD_DIR / filename
     with open(filepath, "wb") as f:
-        f.write(file.file.read())
+        f.write(content)
     return {"url": f"/uploads/{filename}", "filename": filename}
 
 @router.get("/daily-summary")
