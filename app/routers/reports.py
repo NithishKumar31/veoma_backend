@@ -64,14 +64,13 @@ def get_dashboard_summary(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    is_all_time = filter_type in ("ALL", "ALL_TIME")
     dt_start, dt_end = parse_date_range(filter_type, start_date, end_date)
 
     # 1. Orders metrics
-    orders_query = db.query(Order).filter(
-        Order.created_by == current_user.id,
-        Order.order_date >= dt_start,
-        Order.order_date <= dt_end
-    )
+    orders_query = db.query(Order).filter(Order.created_by == current_user.id)
+    if not is_all_time:
+        orders_query = orders_query.filter(Order.order_date >= dt_start, Order.order_date <= dt_end)
     orders = orders_query.all()
     active_orders = [o for o in orders if o.order_status != "CANCELLED"]
 
@@ -91,12 +90,13 @@ def get_dashboard_summary(
     gst_collected = total_cgst + total_sgst + total_igst
 
     # Payments collected in this period (Order payments + fallback for orders with total_paid but no OrderPayment rows)
-    payments = db.query(OrderPayment).join(Order).filter(
+    payments_q = db.query(OrderPayment).join(Order).filter(
         Order.created_by == current_user.id,
         Order.order_status != "CANCELLED",
-        OrderPayment.payment_date >= dt_start,
-        OrderPayment.payment_date <= dt_end
-    ).all()
+    )
+    if not is_all_time:
+        payments_q = payments_q.filter(OrderPayment.payment_date >= dt_start, OrderPayment.payment_date <= dt_end)
+    payments = payments_q.all()
     order_payments_collected = sum((p.amount for p in payments), Decimal("0.00"))
     orders_with_payment_rows = {
         row[0] for row in db.query(OrderPayment.order_id).join(Order).filter(
@@ -115,11 +115,10 @@ def get_dashboard_summary(
     outstanding_customer_payments = sum((o.remaining_balance for o in all_unpaid_orders if o.remaining_balance > 0), Decimal("0.00"))
 
     # 2. Workshops metrics
-    workshops = db.query(Workshop).filter(
-        Workshop.created_by == current_user.id,
-        Workshop.start_date >= dt_start,
-        Workshop.start_date <= dt_end
-    ).all()
+    ws_q = db.query(Workshop).filter(Workshop.created_by == current_user.id)
+    if not is_all_time:
+        ws_q = ws_q.filter(Workshop.start_date >= dt_start, Workshop.start_date <= dt_end)
+    workshops = ws_q.all()
     active_workshops = [w for w in workshops if w.status != "CANCELLED"]
     total_workshop_revenue = sum((w.total_revenue for w in active_workshops), Decimal("0.00"))
     total_workshop_expenses = sum((w.total_expenses for w in active_workshops), Decimal("0.00"))
@@ -129,31 +128,33 @@ def get_dashboard_summary(
     total_payments_received = order_payments_collected + workshop_payments_collected
 
     # 3. Daily general expenses
-    daily_expenses_records = db.query(DailyExpense).filter(
+    exp_q = db.query(DailyExpense).filter(
         DailyExpense.created_by == current_user.id,
         DailyExpense.is_archived == False,
-        DailyExpense.expense_date >= dt_start,
-        DailyExpense.expense_date <= dt_end
-    ).all()
+    )
+    if not is_all_time:
+        exp_q = exp_q.filter(DailyExpense.expense_date >= dt_start, DailyExpense.expense_date <= dt_end)
+    daily_expenses_records = exp_q.all()
     general_expenses = sum((e.amount for e in daily_expenses_records), Decimal("0.00"))
 
     # 4. Rent expenses in period
-    rent_records = db.query(RentRecord).filter(
-        RentRecord.recorded_by == current_user.id,
-        RentRecord.payment_date >= dt_start,
-        RentRecord.payment_date <= dt_end
-    ).all()
+    rent_q = db.query(RentRecord).filter(RentRecord.recorded_by == current_user.id)
+    if not is_all_time:
+        rent_q = rent_q.filter(RentRecord.payment_date >= dt_start, RentRecord.payment_date <= dt_end)
+    rent_records = rent_q.all()
     rent_expenses = sum((r.amount for r in rent_records), Decimal("0.00"))
 
     # 5. Salaries paid in period
     from sqlalchemy import or_
-    salary_records = db.query(SalaryRecord).filter(
-        SalaryRecord.recorded_by == current_user.id,
-        or_(
-            (SalaryRecord.payment_date >= dt_start) & (SalaryRecord.payment_date <= dt_end),
-            (SalaryRecord.payment_date.is_(None)) & (SalaryRecord.created_at >= dt_start) & (SalaryRecord.created_at <= dt_end),
+    sal_q = db.query(SalaryRecord).filter(SalaryRecord.recorded_by == current_user.id)
+    if not is_all_time:
+        sal_q = sal_q.filter(
+            or_(
+                (SalaryRecord.payment_date >= dt_start) & (SalaryRecord.payment_date <= dt_end),
+                (SalaryRecord.payment_date.is_(None)) & (SalaryRecord.created_at >= dt_start) & (SalaryRecord.created_at <= dt_end),
+            )
         )
-    ).all()
+    salary_records = sal_q.all()
     salary_expenses = sum((s.amount_paid for s in salary_records), Decimal("0.00"))
 
     # Total Expenses (Shared Business Overhead + Direct Costs + Workshop Expenses)
@@ -174,9 +175,9 @@ def get_dashboard_summary(
         d_start = datetime.combine(cur_day, datetime.min.time())
         d_end = datetime.combine(cur_day, datetime.max.time())
 
-        d_orders = [o for o in active_orders if d_start <= o.order_date <= d_end]
+        d_orders = [o for o in active_orders if o.order_date and d_start <= o.order_date <= d_end]
         d_order_rev = sum((o.agreed_selling_price for o in d_orders), Decimal("0.00"))
-        d_exp = [e for e in daily_expenses_records if d_start <= e.expense_date <= d_end]
+        d_exp = [e for e in daily_expenses_records if e.expense_date and d_start <= e.expense_date <= d_end]
         d_exp_sum = sum((e.amount for e in d_exp), Decimal("0.00"))
 
         daily_revenue_chart.append({
