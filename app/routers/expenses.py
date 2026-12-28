@@ -61,7 +61,10 @@ def list_expenses(
     if start_date:
         query = query.filter(DailyExpense.expense_date >= datetime.fromisoformat(start_date))
     if end_date:
-        query = query.filter(DailyExpense.expense_date <= datetime.fromisoformat(end_date))
+        end_dt = datetime.fromisoformat(end_date)
+        if len(end_date.strip()) == 10:
+            end_dt = datetime.combine(end_dt.date(), datetime.max.time())
+        query = query.filter(DailyExpense.expense_date <= end_dt)
 
     return query.order_by(DailyExpense.expense_date.desc()).all()
 

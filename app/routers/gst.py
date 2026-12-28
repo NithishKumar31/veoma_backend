@@ -33,7 +33,10 @@ def get_gst_sales_register(
     if start_date:
         query = query.filter(Order.order_date >= datetime.fromisoformat(start_date))
     if end_date:
-        query = query.filter(Order.order_date <= datetime.fromisoformat(end_date))
+        end_dt = datetime.fromisoformat(end_date)
+        if len(end_date.strip()) == 10:
+            end_dt = datetime.combine(end_dt.date(), datetime.max.time())
+        query = query.filter(Order.order_date <= end_dt)
 
     gst_orders = query.order_by(Order.order_date.desc()).all()
 

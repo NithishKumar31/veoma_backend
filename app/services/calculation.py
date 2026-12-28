@@ -65,18 +65,23 @@ def calculate_order_totals(
     agreed_selling_price: Decimal,
     gst_applicable: bool = False,
     place_of_supply: str = SUPPLIER_STATE,
-    gst_rate: Decimal = Decimal("18.00")
+    gst_rate: Decimal = Decimal("18.00"),
+    quantity: int = 1
 ) -> Dict[str, Any]:
     """
     Computes total direct order cost, profit before shared business expenses,
     profit margin percentage, and GST breakdown.
     """
+    qty = Decimal(str(max(1, int(quantity or 1))))
     base_prod_total = Decimal("0.00")
     post_proc_total = Decimal("0.00")
 
     for item in production_items:
         base_prod_total += Decimal(str(item.get("production_cost", "0.00")))
         post_proc_total += Decimal(str(item.get("post_processing_cost", "0.00")))
+
+    base_prod_total = round_money(base_prod_total * qty)
+    post_proc_total = round_money(post_proc_total * qty)
 
     des_cost = Decimal(str(designing_cost)) if designing_required else Decimal("0.00")
     courier = Decimal(str(courier_charge))

@@ -44,8 +44,14 @@ def parse_date_range(filter_type: Optional[str] = None, start_date: Optional[str
         return start_last, end_last
     elif filter_type == "THIS_YEAR":
         return datetime(now.year, 1, 1, 0, 0, 0), today_end
+    elif filter_type in ("ALL", "ALL_TIME"):
+        return datetime(2000, 1, 1, 0, 0, 0), today_end
     elif start_date and end_date:
-        return datetime.fromisoformat(start_date), datetime.fromisoformat(end_date)
+        s_dt = datetime.fromisoformat(start_date)
+        e_dt = datetime.fromisoformat(end_date)
+        if len(end_date.strip()) == 10:
+            e_dt = datetime.combine(e_dt.date(), datetime.max.time())
+        return s_dt, e_dt
 
     # Default to all-time / last 12 months
     return datetime(now.year - 1, now.month, 1), today_end
@@ -67,24 +73,39 @@ def get_dashboard_summary(
         Order.order_date <= dt_end
     )
     orders = orders_query.all()
+    active_orders = [o for o in orders if o.order_status != "CANCELLED"]
 
     total_orders = len(orders)
     completed_orders = sum(1 for o in orders if o.order_status in ["COMPLETED", "SHIPPED", "DELIVERED"])
     pending_orders = sum(1 for o in orders if o.order_status not in ["COMPLETED", "SHIPPED", "DELIVERED", "CANCELLED"])
+    cancelled_orders = sum(1 for o in orders if o.order_status == "CANCELLED")
 
-    # Order revenue = Taxable agreed selling price
-    order_revenue = sum((o.agreed_selling_price for o in orders), Decimal("0.00"))
-    order_direct_costs = sum((o.total_direct_cost for o in orders), Decimal("0.00"))
+    # Order revenue = Taxable agreed selling price (excluding cancelled orders)
+    order_revenue = sum((o.agreed_selling_price for o in active_orders), Decimal("0.00"))
+    order_direct_costs = sum((o.total_direct_cost for o in active_orders), Decimal("0.00"))
     order_gross_contribution = order_revenue - order_direct_costs
-    gst_collected = sum((o.cgst_amount + o.sgst_amount + o.igst_amount for o in orders if o.gst_applicable), Decimal("0.00"))
+    total_cgst = sum((o.cgst_amount for o in active_orders if o.gst_applicable), Decimal("0.00"))
+    total_sgst = sum((o.sgst_amount for o in active_orders if o.gst_applicable), Decimal("0.00"))
+    total_igst = sum((o.igst_amount for o in active_orders if o.gst_applicable), Decimal("0.00"))
+    gst_orders_count = sum(1 for o in active_orders if o.gst_applicable)
+    gst_collected = total_cgst + total_sgst + total_igst
 
-    # Payments collected in this period
+    # Payments collected in this period (Order payments + fallback for orders with total_paid but no OrderPayment rows)
     payments = db.query(OrderPayment).join(Order).filter(
         Order.created_by == current_user.id,
+        Order.order_status != "CANCELLED",
         OrderPayment.payment_date >= dt_start,
         OrderPayment.payment_date <= dt_end
     ).all()
-    total_payments_received = sum((p.amount for p in payments), Decimal("0.00"))
+    order_payments_collected = sum((p.amount for p in payments), Decimal("0.00"))
+    orders_with_payment_rows = {
+        row[0] for row in db.query(OrderPayment.order_id).join(Order).filter(
+            Order.created_by == current_user.id
+        ).distinct().all()
+    }
+    for o in active_orders:
+        if o.id not in orders_with_payment_rows and (o.total_paid or Decimal("0.00")) > Decimal("0.00"):
+            order_payments_collected += o.total_paid
 
     # Outstanding customer payments across all active orders
     all_unpaid_orders = db.query(Order).filter(
@@ -99,9 +120,13 @@ def get_dashboard_summary(
         Workshop.start_date >= dt_start,
         Workshop.start_date <= dt_end
     ).all()
-    total_workshop_revenue = sum((w.total_revenue for w in workshops), Decimal("0.00"))
-    total_workshop_expenses = sum((w.total_expenses for w in workshops), Decimal("0.00"))
+    active_workshops = [w for w in workshops if w.status != "CANCELLED"]
+    total_workshop_revenue = sum((w.total_revenue for w in active_workshops), Decimal("0.00"))
+    total_workshop_expenses = sum((w.total_expenses for w in active_workshops), Decimal("0.00"))
+    workshop_payments_collected = sum((w.total_collected for w in active_workshops), Decimal("0.00"))
     workshop_gross_contribution = total_workshop_revenue - total_workshop_expenses
+
+    total_payments_received = order_payments_collected + workshop_payments_collected
 
     # 3. Daily general expenses
     daily_expenses_records = db.query(DailyExpense).filter(
@@ -121,10 +146,13 @@ def get_dashboard_summary(
     rent_expenses = sum((r.amount for r in rent_records), Decimal("0.00"))
 
     # 5. Salaries paid in period
+    from sqlalchemy import or_
     salary_records = db.query(SalaryRecord).filter(
         SalaryRecord.recorded_by == current_user.id,
-        SalaryRecord.payment_date >= dt_start,
-        SalaryRecord.payment_date <= dt_end
+        or_(
+            (SalaryRecord.payment_date >= dt_start) & (SalaryRecord.payment_date <= dt_end),
+            (SalaryRecord.payment_date.is_(None)) & (SalaryRecord.created_at >= dt_start) & (SalaryRecord.created_at <= dt_end),
+        )
     ).all()
     salary_expenses = sum((s.amount_paid for s in salary_records), Decimal("0.00"))
 
@@ -146,7 +174,7 @@ def get_dashboard_summary(
         d_start = datetime.combine(cur_day, datetime.min.time())
         d_end = datetime.combine(cur_day, datetime.max.time())
 
-        d_orders = [o for o in orders if d_start <= o.order_date <= d_end]
+        d_orders = [o for o in active_orders if d_start <= o.order_date <= d_end]
         d_order_rev = sum((o.agreed_selling_price for o in d_orders), Decimal("0.00"))
         d_exp = [e for e in daily_expenses_records if d_start <= e.expense_date <= d_end]
         d_exp_sum = sum((e.amount for e in d_exp), Decimal("0.00"))
@@ -202,6 +230,43 @@ def get_dashboard_summary(
         "salary_expenses": salary_expenses if can_view_profits else None,
         "gst_collected": gst_collected,
         "can_view_profits": can_view_profits,
+        "revenue_breakdown": {
+            "orders": order_revenue,
+            "workshops": total_workshop_revenue,
+        },
+        "expenses_breakdown": {
+            "order_direct_costs": order_direct_costs,
+            "workshop_expenses": total_workshop_expenses,
+            "daily_expenses": general_expenses,
+            "rent": rent_expenses if can_view_profits else None,
+            "salaries": salary_expenses if can_view_profits else None,
+        },
+        "gross_contribution_breakdown": {
+            "orders": order_gross_contribution,
+            "workshops": workshop_gross_contribution,
+        },
+        "net_profit_breakdown": {
+            "gross_contribution": gross_profit,
+            "daily_expenses": general_expenses,
+            "rent": rent_expenses,
+            "salaries": salary_expenses,
+        } if can_view_profits else None,
+        "payments_breakdown": {
+            "order_payments": order_payments_collected,
+            "workshop_payments": workshop_payments_collected,
+        },
+        "orders_breakdown": {
+            "total": total_orders,
+            "completed": completed_orders,
+            "pending": pending_orders,
+            "cancelled": cancelled_orders,
+        },
+        "gst_breakdown": {
+            "cgst": total_cgst,
+            "sgst": total_sgst,
+            "igst": total_igst,
+            "gst_orders_count": gst_orders_count,
+        },
         "daily_revenue_chart": daily_revenue_chart,
         "expense_category_chart": expense_category_chart,
         "printer_activity_chart": printer_activity_chart

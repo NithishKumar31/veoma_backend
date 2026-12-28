@@ -10,7 +10,7 @@ from ..models import (
     InventoryItem, InventoryMovement, User, MaterialRate
 )
 from ..schemas import (
-    OrderCreate, OrderResponse, OrderStatusUpdate, OrderPaymentCreate,
+    OrderCreate, OrderUpdate, OrderResponse, OrderStatusUpdate, OrderPaymentCreate,
     OrderPaymentResponse, PriceSuggestionRequest, PriceSuggestionResponse,
     OrderReconcileActualConsumption
 )
@@ -61,6 +61,10 @@ def get_price_suggestion(
         calculated_items.append(item_calc)
         base_prod_total += item_calc["production_cost"]
         post_proc_total += item_calc["post_processing_cost"]
+
+    qty = Decimal(str(max(1, int(req.quantity or 1))))
+    base_prod_total = round_money(base_prod_total * qty)
+    post_proc_total = round_money(post_proc_total * qty)
 
     des_cost = req.designing_cost if req.designing_required else Decimal("0.00")
     total_direct_cost = round_money(
@@ -119,7 +123,10 @@ def list_orders(
     if start_date:
         query = query.filter(Order.order_date >= datetime.fromisoformat(start_date))
     if end_date:
-        query = query.filter(Order.order_date <= datetime.fromisoformat(end_date))
+        end_dt = datetime.fromisoformat(end_date)
+        if len(end_date.strip()) == 10:
+            end_dt = datetime.combine(end_dt.date(), datetime.max.time())
+        query = query.filter(Order.order_date <= end_dt)
 
     orders = query.order_by(Order.order_date.desc()).all()
 
@@ -231,6 +238,10 @@ def create_order(
         # Sum total estimated grams per material for stock deduction
         total_estimated_by_material[mat_type] = total_estimated_by_material.get(mat_type, Decimal("0.00")) + calc["total_estimated_grams"]
 
+    order_qty = max(1, int(order_in.quantity or 1))
+    for mat_type in total_estimated_by_material:
+        total_estimated_by_material[mat_type] = round_money(total_estimated_by_material[mat_type] * Decimal(str(order_qty)))
+
     # 3. Calculate order totals, profit before shared expenses, and GST
     order_totals = calculate_order_totals(
         production_items=calculated_items_data,
@@ -242,7 +253,8 @@ def create_order(
         agreed_selling_price=order_in.agreed_selling_price,
         gst_applicable=order_in.gst_applicable,
         place_of_supply=order_in.place_of_supply,
-        gst_rate=order_in.gst_rate
+        gst_rate=order_in.gst_rate,
+        quantity=order_qty
     )
 
     # 4. Create Order instance
@@ -254,7 +266,7 @@ def create_order(
         model_name=order_in.model_name.strip(),
         image_url=order_in.image_url,
         description=order_in.description,
-        quantity=order_in.quantity,
+        quantity=order_qty,
         order_status="PENDING",
         designing_required=order_in.designing_required,
         designing_cost=order_totals["designing_cost"],
@@ -278,7 +290,7 @@ def create_order(
         invoice_number=f"INV-{order_code}" if order_totals["gst_applicable"] else None,
         payment_status="UNPAID",
         total_paid=Decimal("0.00"),
-        remaining_balance=order_in.agreed_selling_price,
+        remaining_balance=order_totals["total_invoice_amount"] if order_totals["gst_applicable"] else order_in.agreed_selling_price,
         production_notes=order_in.production_notes,
         created_by=current_user.id
     )
@@ -355,8 +367,9 @@ def create_order(
         )
         db.add(payment)
         order.total_paid = order_in.initial_payment.amount
-        order.remaining_balance = order.agreed_selling_price - order.total_paid
-        if order.total_paid >= order.agreed_selling_price:
+        bill_total = order.total_invoice_amount if order.gst_applicable else order.agreed_selling_price
+        order.remaining_balance = round_money(bill_total - order.total_paid)
+        if order.total_paid >= bill_total and bill_total > Decimal("0.00"):
             order.payment_status = "FULLY_PAID"
         elif order.total_paid > Decimal("0.00"):
             order.payment_status = "PARTIALLY_PAID"
@@ -378,6 +391,242 @@ def create_order(
     res.customer_name = customer.name
     res.customer_phone = customer.phone
     res.customer_gstin = customer.gstin
+    return res
+
+
+@router.put("/{order_id}", response_model=OrderResponse)
+@router.patch("/{order_id}", response_model=OrderResponse)
+def update_order(
+    order_id: str,
+    order_up: OrderUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    order = db.query(Order).filter(
+        ((Order.id == order_id) | (Order.order_id == order_id)),
+        Order.created_by == current_user.id
+    ).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    prev_summary = {
+        "model_name": order.model_name,
+        "quantity": order.quantity,
+        "agreed_selling_price": str(order.agreed_selling_price),
+        "order_status": order.order_status,
+    }
+
+    # Update customer if provided
+    clean_gstin = order_up.customer_gstin.strip().upper() if order_up.customer_gstin and order_up.customer_gstin.strip() else None
+    if order_up.customer_id:
+        customer = db.query(Customer).filter(
+            Customer.id == order_up.customer_id,
+            Customer.created_by == current_user.id
+        ).first()
+        if not customer:
+            raise HTTPException(status_code=404, detail="Customer not found")
+        order.customer_id = customer.id
+    else:
+        customer = order.customer
+
+    if customer:
+        if order_up.customer_name is not None and order_up.customer_name.strip():
+            customer.name = order_up.customer_name.strip()
+        if order_up.customer_phone is not None and order_up.customer_phone.strip():
+            customer.phone = order_up.customer_phone.strip()
+        if order_up.customer_email is not None:
+            customer.email = order_up.customer_email
+        if order_up.customer_address is not None:
+            customer.address = order_up.customer_address
+        if clean_gstin is not None:
+            customer.gstin = clean_gstin
+            if customer.customer_type == "INDIVIDUAL":
+                customer.customer_type = "BUSINESS"
+
+    # Track previous estimated material usage for inventory delta
+    old_qty = max(1, int(order.quantity or 1))
+    old_material_grams: dict[str, Decimal] = {}
+    for p_item in order.production_items:
+        mt = p_item.material_type.upper()
+        old_material_grams[mt] = old_material_grams.get(mt, Decimal("0.00")) + (p_item.total_estimated_grams * Decimal(str(old_qty)))
+
+    # Update scalar order fields
+    if order_up.model_name is not None:
+        order.model_name = order_up.model_name.strip()
+    if order_up.order_date is not None:
+        order.order_date = order_up.order_date
+    if order_up.expected_delivery_date is not None:
+        order.expected_delivery_date = order_up.expected_delivery_date
+    if order_up.description is not None:
+        order.description = order_up.description
+    if order_up.quantity is not None:
+        order.quantity = max(1, int(order_up.quantity))
+    if order_up.image_url is not None:
+        order.image_url = order_up.image_url
+    if order_up.order_status is not None:
+        order.order_status = order_up.order_status
+    if order_up.production_notes is not None:
+        order.production_notes = order_up.production_notes
+    if order_up.designing_required is not None:
+        order.designing_required = order_up.designing_required
+    if order_up.designing_cost is not None:
+        order.designing_cost = order_up.designing_cost
+    if order_up.courier_charge is not None:
+        order.courier_charge = order_up.courier_charge
+    if order_up.packing_cost is not None:
+        order.packing_cost = order_up.packing_cost
+    if order_up.other_direct_costs is not None:
+        order.other_direct_costs = order_up.other_direct_costs
+    if order_up.agreed_selling_price is not None:
+        order.agreed_selling_price = order_up.agreed_selling_price
+    if order_up.gst_applicable is not None:
+        order.gst_applicable = order_up.gst_applicable
+    if order_up.place_of_supply is not None:
+        order.place_of_supply = order_up.place_of_supply
+    if order_up.gst_rate is not None:
+        order.gst_rate = order_up.gst_rate
+
+    new_qty = max(1, int(order.quantity or 1))
+    new_material_grams: dict[str, Decimal] = {}
+
+    if order_up.production_items is not None:
+        # Replace production items
+        for old_item in list(order.production_items):
+            db.delete(old_item)
+        db.flush()
+
+        items_for_totals = []
+        for item in order_up.production_items:
+            mat_type = item.material_type.upper().strip()
+            rate_record = db.query(MaterialRate).filter(MaterialRate.material_type == mat_type).first()
+            base_rate = rate_record.base_rate_per_gram if rate_record else None
+            post_rate = rate_record.post_processing_rate_per_gram if rate_record else None
+
+            calc = calculate_production_item_cost(
+                material_type=mat_type,
+                model_weight_grams=item.model_weight_grams,
+                wastage_percentage=item.wastage_percentage,
+                post_processing_required=item.post_processing_required,
+                custom_base_rate=base_rate,
+                custom_post_rate=post_rate
+            )
+            p_item = OrderProductionItem(
+                order_id=order.id,
+                printer_id=item.printer_id.strip() if item.printer_id and item.printer_id.strip() else None,
+                material_type=mat_type,
+                model_weight_grams=calc["model_weight_grams"],
+                wastage_percentage=calc["wastage_percentage"],
+                total_estimated_grams=calc["total_estimated_grams"],
+                base_rate_per_gram=calc["base_rate_per_gram"],
+                post_processing_rate_per_gram=calc["post_processing_rate_per_gram"],
+                post_processing_required=calc["post_processing_required"],
+                production_cost=calc["production_cost"],
+                post_processing_cost=calc["post_processing_cost"],
+                printing_hours=item.printing_hours,
+                notes=item.notes
+            )
+            db.add(p_item)
+            items_for_totals.append(calc)
+            new_material_grams[mat_type] = new_material_grams.get(mat_type, Decimal("0.00")) + (calc["total_estimated_grams"] * Decimal(str(new_qty)))
+    else:
+        items_for_totals = [
+            {
+                "production_cost": p.production_cost,
+                "post_processing_cost": p.post_processing_cost,
+            }
+            for p in order.production_items
+        ]
+        for p in order.production_items:
+            mt = p.material_type.upper()
+            new_material_grams[mt] = new_material_grams.get(mt, Decimal("0.00")) + (p.total_estimated_grams * Decimal(str(new_qty)))
+
+    # Adjust inventory by delta if material usage changed
+    all_mats = set(old_material_grams.keys()) | set(new_material_grams.keys())
+    for mat_type in all_mats:
+        delta = round_money(new_material_grams.get(mat_type, Decimal("0.00")) - old_material_grams.get(mat_type, Decimal("0.00")))
+        if delta != Decimal("0.00"):
+            inv_item = db.query(InventoryItem).filter(
+                InventoryItem.material_type == mat_type,
+                InventoryItem.is_active == True,
+                InventoryItem.created_by == current_user.id
+            ).first()
+            if inv_item:
+                prev_stock = inv_item.current_stock_grams
+                new_stock = prev_stock - delta
+                inv_item.current_stock_grams = new_stock
+                db.add(InventoryMovement(
+                    inventory_item_id=inv_item.id,
+                    movement_type="ORDER_RECONCILE",
+                    quantity_grams=-delta,
+                    previous_stock_grams=prev_stock,
+                    new_stock_grams=new_stock,
+                    reference_type="ORDER",
+                    reference_id=order.order_id,
+                    reason=f"Order edit adjustment for {order.order_id}",
+                    performed_by=current_user.id
+                ))
+
+    # Recalculate order totals
+    order_totals = calculate_order_totals(
+        production_items=items_for_totals,
+        designing_required=order.designing_required,
+        designing_cost=order.designing_cost,
+        courier_charge=order.courier_charge,
+        packing_cost=order.packing_cost,
+        other_direct_costs=order.other_direct_costs,
+        agreed_selling_price=order.agreed_selling_price,
+        gst_applicable=order.gst_applicable,
+        place_of_supply=order.place_of_supply or SUPPLIER_STATE,
+        gst_rate=order.gst_rate,
+        quantity=new_qty
+    )
+    order.designing_cost = order_totals["designing_cost"]
+    order.base_production_cost = order_totals["base_production_cost"]
+    order.post_processing_cost = order_totals["post_processing_cost"]
+    order.total_direct_cost = order_totals["total_direct_cost"]
+    order.gross_profit = order_totals["gross_profit"]
+    order.profit_margin_pct = order_totals["profit_margin_pct"]
+    order.taxable_value = order_totals["taxable_value"]
+    order.cgst_amount = order_totals["cgst_amount"]
+    order.sgst_amount = order_totals["sgst_amount"]
+    order.igst_amount = order_totals["igst_amount"]
+    order.total_invoice_amount = order_totals["total_invoice_amount"]
+    if order.gst_applicable and not order.invoice_number:
+        order.invoice_number = f"INV-{order.order_id}"
+    elif not order.gst_applicable:
+        order.invoice_number = None
+
+    bill_total = order.total_invoice_amount if order.gst_applicable else order.agreed_selling_price
+    order.remaining_balance = round_money(bill_total - order.total_paid)
+    if order.total_paid >= bill_total and bill_total > Decimal("0.00"):
+        order.payment_status = "FULLY_PAID"
+    elif order.total_paid > Decimal("0.00"):
+        order.payment_status = "PARTIALLY_PAID"
+    else:
+        order.payment_status = "UNPAID"
+
+    log_audit(
+        db=db,
+        user=current_user,
+        action="UPDATE",
+        module="ORDERS",
+        record_id=order.id,
+        previous_value=prev_summary,
+        new_value={
+            "model_name": order.model_name,
+            "quantity": order.quantity,
+            "agreed_selling_price": str(order.agreed_selling_price),
+            "order_status": order.order_status,
+        },
+        remarks=f"Updated order {order.order_id}"
+    )
+    db.commit()
+    db.refresh(order)
+
+    res = OrderResponse.from_orm(order)
+    res.customer_name = order.customer.name if order.customer else None
+    res.customer_phone = order.customer.phone if order.customer else None
+    res.customer_gstin = order.customer.gstin if order.customer else None
     return res
 
 @router.patch("/{order_id}/status", response_model=OrderResponse)
@@ -463,9 +712,10 @@ def record_order_payment(
     all_payments = db.query(OrderPayment).filter(OrderPayment.order_id == order.id).all()
     total_paid = sum((p.amount for p in all_payments), Decimal("0.00"))
     order.total_paid = total_paid
-    order.remaining_balance = order.agreed_selling_price - total_paid
+    bill_total = order.total_invoice_amount if order.gst_applicable else order.agreed_selling_price
+    order.remaining_balance = round_money(bill_total - total_paid)
 
-    if total_paid >= order.agreed_selling_price:
+    if total_paid >= bill_total and bill_total > Decimal("0.00"):
         order.payment_status = "FULLY_PAID"
     elif total_paid > Decimal("0.00"):
         order.payment_status = "PARTIALLY_PAID"

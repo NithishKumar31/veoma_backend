@@ -218,6 +218,46 @@ class OrderCreate(BaseModel):
             return None
         return v
 
+class OrderUpdate(BaseModel):
+    customer_id: Optional[str] = None
+    customer_name: Optional[str] = None
+    customer_phone: Optional[str] = None
+    customer_email: Optional[str] = None
+    customer_address: Optional[str] = None
+    customer_gstin: Optional[str] = None
+
+    model_name: Optional[str] = None
+    order_date: Optional[datetime] = None
+    expected_delivery_date: Optional[datetime] = None
+    description: Optional[str] = None
+    quantity: Optional[int] = None
+    image_url: Optional[str] = None
+    order_status: Optional[str] = None
+
+    designing_required: Optional[bool] = None
+    designing_cost: Optional[Decimal] = None
+
+    courier_charge: Optional[Decimal] = None
+    packing_cost: Optional[Decimal] = None
+    other_direct_costs: Optional[Decimal] = None
+
+    production_items: Optional[List[OrderProductionItemCreate]] = None
+
+    agreed_selling_price: Optional[Decimal] = None
+
+    gst_applicable: Optional[bool] = None
+    place_of_supply: Optional[str] = None
+    gst_rate: Optional[Decimal] = None
+    production_notes: Optional[str] = None
+
+    @field_validator("order_date", "expected_delivery_date", "image_url", "description", "production_notes", "customer_email", "customer_address", mode="before")
+    @classmethod
+    def empty_str_to_none(cls, v):
+        if v == "" or (isinstance(v, str) and not v.strip()):
+            return None
+        return v
+
+
 class OrderStatusUpdate(BaseModel):
     order_status: str
     notes: Optional[str] = None
@@ -274,6 +314,7 @@ class OrderResponse(BaseModel):
         from_attributes = True
 
 class PriceSuggestionRequest(BaseModel):
+    quantity: int = 1
     production_items: List[OrderProductionItemCreate] = Field(default_factory=list)
     designing_required: bool = False
     designing_cost: Decimal = Decimal("0.00")
