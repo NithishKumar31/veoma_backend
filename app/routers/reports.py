@@ -45,7 +45,7 @@ def parse_date_range(filter_type: Optional[str] = None, start_date: Optional[str
     elif filter_type == "THIS_YEAR":
         return datetime(now.year, 1, 1, 0, 0, 0), today_end
     elif filter_type in ("ALL", "ALL_TIME"):
-        return datetime(2000, 1, 1, 0, 0, 0), today_end
+        return datetime(2000, 1, 1, 0, 0, 0), datetime(2100, 12, 31, 23, 59, 59)
     elif start_date and end_date:
         s_dt = datetime.fromisoformat(start_date)
         e_dt = datetime.fromisoformat(end_date)
