@@ -181,7 +181,10 @@ def _deserialize_value(col_type: Any, value: Any) -> Any:
         if isinstance(value, datetime):
             return value.replace(tzinfo=None) if value.tzinfo is not None else value
         if isinstance(value, str):
-            return datetime.fromisoformat(value).replace(tzinfo=None)
+            norm = value.strip()
+            if norm.endswith("Z"):
+                norm = norm[:-1] + "+00:00"
+            return datetime.fromisoformat(norm).replace(tzinfo=None)
     if isinstance(col_type, Date):
         if isinstance(value, datetime):
             return value.date()
@@ -207,6 +210,12 @@ _CODE_UNIQUE_FIELDS = {
 }
 
 
+_COLLECTION_ALIASES = {
+    "daily_expenses": ["daily_expenses", "expenses"],
+    "salary_records": ["salary_records", "salaries"],
+}
+
+
 def restore_from_firestore(db: Session, base_cls: Any) -> int:
     """Hydrate missing rows from Firestore into the local database in topological table order."""
     client = get_firestore_client()
@@ -220,10 +229,15 @@ def restore_from_firestore(db: Session, base_cls: Any) -> int:
 
     restored = 0
     user_id_remap: Dict[str, str] = {}
+    email_to_user_id: Dict[str, str] = {}
     db.info[_RESTORING_KEY] = True
     try:
         from ..auth import get_password_hash
         from ..models import User
+
+        for u in db.query(User).all():
+            if u.email:
+                email_to_user_id[u.email.strip().lower()] = u.id
 
         for table in base_cls.metadata.sorted_tables:
             mapper = table_to_mapper.get(table.name)
@@ -232,12 +246,17 @@ def restore_from_firestore(db: Session, base_cls: Any) -> int:
             model_cls = mapper.class_
             col_map = {attr.key: attr.columns[0] for attr in mapper.column_attrs if attr.columns}
 
-            docs = list(client.collection(table.name).stream(timeout=10.0))
+            collection_names = _COLLECTION_ALIASES.get(table.name, [table.name])
+            docs = []
+            for col_name in collection_names:
+                docs.extend(list(client.collection(col_name).stream(timeout=10.0)))
             if not docs:
                 continue
 
             for doc in docs:
                 raw = doc.to_dict() or {}
+                if "id" not in raw and len(mapper.primary_key) == 1 and mapper.primary_key[0].name == "id":
+                    raw["id"] = doc.id
                 pk_filter: Dict[str, Any] = {}
                 for pk_col in mapper.primary_key:
                     if pk_col.name in raw:
@@ -256,6 +275,14 @@ def restore_from_firestore(db: Session, base_cls: Any) -> int:
                             val = user_id_remap[val]
                         kwargs[key] = val
 
+                owner_email = (raw.get("owner_email") or "").strip().lower()
+                if owner_email and owner_email in email_to_user_id:
+                    resolved_uid = email_to_user_id[owner_email]
+                    if "created_by" in col_map and not kwargs.get("created_by"):
+                        kwargs["created_by"] = resolved_uid
+                    if "recorded_by" in col_map and not kwargs.get("recorded_by"):
+                        kwargs["recorded_by"] = resolved_uid
+
                 if table.name == "users":
                     email_val = (kwargs.get("email") or "").strip().lower()
                     username_val = (kwargs.get("username") or "").strip()
@@ -268,6 +295,8 @@ def restore_from_firestore(db: Session, base_cls: Any) -> int:
                         old_id = kwargs.get("id")
                         if old_id and old_id != existing_user.id:
                             user_id_remap[old_id] = existing_user.id
+                        if email_val:
+                            email_to_user_id[email_val] = existing_user.id
                         continue
 
                     if "password_hash" not in kwargs:
@@ -276,6 +305,9 @@ def restore_from_firestore(db: Session, base_cls: Any) -> int:
                         else:
                             pwd = secrets.token_urlsafe(32)
                         kwargs["password_hash"] = get_password_hash(pwd)
+
+                    if email_val and kwargs.get("id"):
+                        email_to_user_id[email_val] = kwargs["id"]
 
                 try:
                     with db.begin_nested():
@@ -305,3 +337,40 @@ def restore_from_firestore(db: Session, base_cls: Any) -> int:
         db.info.pop(_RESTORING_KEY, None)
 
     return restored
+
+
+def assign_unowned_records_to_super_admin(db: Session) -> int:
+    """Assign legacy records with NULL ownership to the configured SUPER_ADMIN_EMAIL user."""
+    from ..config import SUPER_ADMIN_EMAIL
+    from ..models import (
+        Customer, DailyExpense, Employee, InventoryItem, Order,
+        OrderPayment, RecurringExpense, RentRecord, SalaryRecord, User, Workshop
+    )
+
+    if not SUPER_ADMIN_EMAIL:
+        return 0
+
+    owner = db.query(User).filter(User.email.ilike(SUPER_ADMIN_EMAIL)).first()
+    if not owner:
+        return 0
+
+    updated = 0
+    for model_cls in (Order, Customer, DailyExpense, Workshop, InventoryItem, Employee, RecurringExpense):
+        count = (
+            db.query(model_cls)
+            .filter(model_cls.created_by.is_(None))
+            .update({model_cls.created_by: owner.id}, synchronize_session=False)
+        )
+        updated += count
+
+    for model_cls in (OrderPayment, SalaryRecord, RentRecord):
+        count = (
+            db.query(model_cls)
+            .filter(model_cls.recorded_by.is_(None))
+            .update({model_cls.recorded_by: owner.id}, synchronize_session=False)
+        )
+        updated += count
+
+    if updated:
+        db.commit()
+    return updated

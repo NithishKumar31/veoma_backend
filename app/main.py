@@ -9,7 +9,8 @@ from .config import UPLOAD_DIR, COMPANY_NAME, COMPANY_TAGLINE, BASE_DIR
 from .database import engine, Base, SessionLocal, ensure_schema_columns
 from .seed import seed_data
 from .services.firestore_sync import (
-    register_firestore_sync, backfill_all_to_firestore, restore_from_firestore
+    register_firestore_sync, backfill_all_to_firestore, restore_from_firestore,
+    assign_unowned_records_to_super_admin
 )
 from .routers import (
     auth, users, customers, orders, inventory, printers,
@@ -30,6 +31,7 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             print(f"-> Firestore restore skipped/failed: {exc}")
         seed_data(db)
+        assign_unowned_records_to_super_admin(db)
         try:
             backfill_all_to_firestore(db, Base)
         except Exception as exc:
