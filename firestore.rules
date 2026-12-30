@@ -1,0 +1,70 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email != null;
+    }
+
+    function isOwner(data) {
+      return isSignedIn() && (
+        data.owner_email == request.auth.token.email ||
+        data.created_by == request.auth.uid ||
+        data.recorded_by == request.auth.uid
+      );
+    }
+
+    // User-owned business & financial records
+    match /{collection}/{docId} {
+      allow read: if collection in [
+        'orders', 'order_payments', 'order_production_items',
+        'daily_expenses', 'expenses', 'customers', 'workshops',
+        'workshop_participants', 'workshop_expenses',
+        'salary_records', 'salaries', 'rent_records',
+        'employees', 'recurring_expenses',
+        'inventory_items', 'inventory_purchases', 'inventory_movements'
+      ] && isOwner(resource.data);
+
+      allow create: if collection in [
+        'orders', 'order_payments', 'order_production_items',
+        'daily_expenses', 'expenses', 'customers', 'workshops',
+        'workshop_participants', 'workshop_expenses',
+        'salary_records', 'salaries', 'rent_records',
+        'employees', 'recurring_expenses',
+        'inventory_items', 'inventory_purchases', 'inventory_movements'
+      ] && isOwner(request.resource.data);
+
+      allow update, delete: if collection in [
+        'orders', 'order_payments', 'order_production_items',
+        'daily_expenses', 'expenses', 'customers', 'workshops',
+        'workshop_participants', 'workshop_expenses',
+        'salary_records', 'salaries', 'rent_records',
+        'employees', 'recurring_expenses',
+        'inventory_items', 'inventory_purchases', 'inventory_movements'
+      ] && isOwner(resource.data) && isOwner(request.resource.data);
+    }
+
+    // Shared reference/settings collections (read-only from client; backend Admin SDK manages writes)
+    match /{refCollection}/{docId} {
+      allow read: if refCollection in [
+        'printers', 'material_rates', 'expense_categories', 'company_settings'
+      ] && isSignedIn();
+      allow write: if false;
+    }
+
+    // Users, audit logs, and deletion requests are managed strictly by backend Admin SDK
+    match /users/{docId} {
+      allow read, write: if false;
+    }
+    match /audit_logs/{docId} {
+      allow read, write: if false;
+    }
+    match /deletion_requests/{docId} {
+      allow read, write: if false;
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
